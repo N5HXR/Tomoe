@@ -118,6 +118,7 @@
   let audioTakes: AudioTake[] = [];
   let audioMetronomeEnabled = true;
   let metronomeTimer: ReturnType<typeof setInterval> | null = null;
+  let setupOpen = true;
 
   $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
@@ -937,31 +938,52 @@
 <main>
   <section class="notebook" aria-labelledby="page-title">
     <header class="page-header">
-      <div class="brand-lockup">
-        <div class="eyebrow">Tomoe</div>
-        <h1 id="page-title">Musical notebook</h1>
-      </div>
-      <nav class="menu-bar" aria-label="Project menu">
-        <ProjectPanel
-          {parts}
-          {activePartId}
-          {useMidiVelocity}
-          audioTakes={projectAudioAssets(audioTakes)}
-          disabled={controlsLocked}
-          onLoad={loadProject}
-        />
-      </nav>
+      <div class="primary-header-row">
+        <div class="brand-lockup">
+          <div class="eyebrow">Tomoe</div>
+          <h1 id="page-title">Musical notebook</h1>
+        </div>
 
-      <div class="edit-actions header-edit-actions" aria-label="Edit actions">
-        <button onclick={undo} disabled={!history.canUndo || isDuplicating} title="Undo (Ctrl+Z)">Undo</button>
-        <button onclick={redo} disabled={!history.canRedo || isDuplicating} title="Redo (Ctrl+Y)">Redo</button>
-        <button onclick={removeSelected} disabled={selectedIds.length === 0 || isDuplicating} title="Delete selected notes">
-          Delete
-        </button>
+        <button
+          class="setup-toggle"
+          class:open={setupOpen}
+          aria-expanded={setupOpen}
+          aria-controls="setup-drawer"
+          onclick={() => setupOpen = !setupOpen}
+        >Setup <span aria-hidden="true">{setupOpen ? '▴' : '▾'}</span></button>
+
+        <div class="edit-actions header-edit-actions" aria-label="Edit actions">
+          <button onclick={undo} disabled={!history.canUndo || isDuplicating} title="Undo (Ctrl+Z)">Undo</button>
+          <button onclick={redo} disabled={!history.canRedo || isDuplicating} title="Redo (Ctrl+Y)">Redo</button>
+          <button onclick={removeSelected} disabled={selectedIds.length === 0 || isDuplicating} title="Delete selected notes">
+            Delete
+          </button>
+        </div>
+
+        <div class="song-facts" aria-label="Song settings">
+          <span>{songBars === 0 ? 'Open length' : `${songBars} ${songBars === 1 ? 'bar' : 'bars'}`}</span>
+          <span>4/4</span>
+          <span>120 BPM</span>
+        </div>
       </div>
 
-      <div class="connection-toolbar" aria-label="Audio and MIDI connections">
-        <div class="connection-group sound-connection">
+      <div id="setup-drawer" class="setup-drawer" hidden={!setupOpen}>
+        <div class="setup-group project-setup">
+          <span class="setup-label">Project</span>
+          <nav class="menu-bar" aria-label="Project menu">
+            <ProjectPanel
+              {parts}
+              {activePartId}
+              {useMidiVelocity}
+              audioTakes={projectAudioAssets(audioTakes)}
+              disabled={controlsLocked}
+              onLoad={loadProject}
+            />
+          </nav>
+        </div>
+
+        <div class="setup-group sound-connection">
+          <span class="setup-label">Sound</span>
           <div class="status-line" class:error={state === 'error'} aria-live="polite">
             <span class="status-dot" class:active={state === 'ready'}></span>
             <span>{statusCopy[state]}</span>
@@ -974,12 +996,11 @@
             >
               {state === 'loading' ? 'Loading…' : state === 'error' ? 'Retry sound' : 'Start audio'}
             </button>
-          {/if}
+            {/if}
         </div>
 
-        <div class="connection-divider" aria-hidden="true"></div>
-
-        <div class="connection-group midi-connection">
+        <div class="setup-group midi-connection">
+          <span class="setup-label">MIDI</span>
           <div
             class="midi-status"
             class:connected={midiStatus.state === 'connected'}
@@ -1015,14 +1036,43 @@
             >
               {midiStatus.state === 'requesting' ? 'Connecting…' : 'Connect MIDI'}
             </button>
-          {/if}
+            {/if}
         </div>
-      </div>
 
-      <div class="song-facts" aria-label="Song settings">
-        <span>{songBars === 0 ? 'Open length' : `${songBars} ${songBars === 1 ? 'bar' : 'bars'}`}</span>
-        <span>4/4</span>
-        <span>120 BPM</span>
+        <div class="setup-group audio-input-setup">
+          <span class="setup-label">Input</span>
+          <div
+            class="audio-input-status"
+            class:ready={audioInputState === 'ready'}
+            class:error={audioInputState === 'error'}
+            title={audioInputMessage}
+          >
+            {#if audioInputState === 'idle' || audioInputState === 'error'}
+              <button
+                class="connection-button"
+                onclick={() => connectAudioInput()}
+                disabled={transportActive}
+              >Connect input</button>
+            {:else if audioInputState === 'connecting'}
+              <span>Connecting…</span>
+            {:else if audioInputs.length > 1}
+              <label>
+                <span class="visually-hidden">Audio input</span>
+                <select
+                  value={selectedAudioInputId}
+                  onchange={chooseAudioInput}
+                  disabled={transportActive}
+                >
+                  {#each audioInputs as input}
+                    <option value={input.id}>{input.name}</option>
+                  {/each}
+                </select>
+              </label>
+            {:else}
+              <span>{audioInputs[0]?.name ?? 'Input ready'}</span>
+            {/if}
+          </div>
+        </div>
       </div>
     </header>
 
@@ -1138,37 +1188,6 @@
         disabled={transportActive}
         title="Play an accented metronome during the count-in and audio recording"
       >Click {audioMetronomeEnabled ? 'on' : 'off'}</button>
-      <div
-        class="audio-input-status"
-        class:ready={audioInputState === 'ready'}
-        class:error={audioInputState === 'error'}
-        title={audioInputMessage}
-      >
-        {#if audioInputState === 'idle' || audioInputState === 'error'}
-          <button
-            class="connection-button"
-            onclick={() => connectAudioInput()}
-            disabled={transportActive}
-          >Connect input</button>
-        {:else if audioInputState === 'connecting'}
-          <span>Connecting…</span>
-        {:else if audioInputs.length > 1}
-          <label>
-            <span class="visually-hidden">Audio input</span>
-            <select
-              value={selectedAudioInputId}
-              onchange={chooseAudioInput}
-              disabled={transportActive}
-            >
-              {#each audioInputs as input}
-                <option value={input.id}>{input.name}</option>
-              {/each}
-            </select>
-          </label>
-        {:else}
-          <span>{audioInputs[0]?.name ?? 'Input ready'}</span>
-        {/if}
-      </div>
       <div class="audio-take-summary">
         {#if audioTakes.length > 0}
           <div class="audio-layer-list">
