@@ -31,7 +31,7 @@ describe('Tomoe project files', () => {
   it('round-trips readable versioned parts and workspace decisions', () => {
     const document = createProjectDocument(content(), new Date('2026-12-08T01:02:03Z'));
     const text = serializeProject(document);
-    expect(text).toContain('\n  "version": 5');
+    expect(text).toContain('\n  "version": 7');
     expect(parseProject(text)).toEqual(document);
     expect(document.parts[0].visible).toBe(false);
     expect(document.workspace.activePartId).toBe('part-electric-piano');
@@ -48,8 +48,8 @@ describe('Tomoe project files', () => {
 
   it('rejects unsupported versions, unsafe bounds, and same-part overlap', () => {
     const document = createProjectDocument(content());
-    expect(() => parseProject(JSON.stringify({ ...document, version: 6 }))).toThrow(
-      'version 6 is not supported',
+    expect(() => parseProject(JSON.stringify({ ...document, version: 8 }))).toThrow(
+      'version 8 is not supported',
     );
     document.parts[1].notes[0].duration = Number.MAX_SAFE_INTEGER;
     expect(() => parseProject(JSON.stringify(document))).toThrow('end is invalid');
@@ -82,7 +82,7 @@ describe('Tomoe project files', () => {
       settings: { useMidiVelocity: true },
     };
     const migrated = parseProject(JSON.stringify(legacy));
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(7);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.find((part) => part.instrumentId === 'warm-pad')?.notes).toEqual([note]);
     expect(migrated.workspace.activePartId).toBe('part-warm-pad');
@@ -96,7 +96,7 @@ describe('Tomoe project files', () => {
       version: 3,
       parts: legacyParts,
     }));
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(7);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.slice(3).every((part) => part.instrumentId === null)).toBe(true);
   });
@@ -138,8 +138,16 @@ describe('Tomoe project files', () => {
     version4.version = 4;
     for (const part of version4.parts) delete part.midiOutput;
     const migrated = parseProject(JSON.stringify(version4));
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(7);
     expect(migrated.parts.every((part) => part.midiOutput === null)).toBe(true);
+
+    const version5 = JSON.parse(serializeProject(saved));
+    version5.version = 5;
+    delete version5.audio;
+    const migratedVersion5 = parseProject(JSON.stringify(version5));
+    expect(migratedVersion5.version).toBe(7);
+    expect(migratedVersion5.audio.takes).toEqual([]);
+    expect(migratedVersion5.parts[3].midiOutput).toEqual(external.parts[3].midiOutput);
 
     const conflicting = createProjectDocument(content());
     conflicting.parts[0].midiOutput = {
@@ -154,5 +162,42 @@ describe('Tomoe project files', () => {
 
   it('creates a filesystem-safe plaintext filename', () => {
     expect(projectFileName('  My: Idea?  ')).toBe('My- Idea-.tomoe.json');
+  });
+
+  it('round-trips audio take timing and mix settings', () => {
+    const document = createProjectDocument({
+      ...content(),
+      audioTakes: [{
+        assetId: 'take-1',
+        name: 'Chimes',
+        startTick: BAR_TICKS,
+        durationSeconds: 12.5,
+        gainDb: 15,
+        muted: true,
+        mimeType: 'audio/webm;codecs=opus',
+      }],
+    });
+    expect(parseProject(serializeProject(document)).audio.takes).toEqual(document.audio.takes);
+  });
+
+  it('migrates a version 6 single take into the first named audio layer', () => {
+    const document = createProjectDocument(content());
+    const version6 = {
+      ...document,
+      version: 6,
+      audio: {
+        take: {
+          assetId: 'take-1',
+          startTick: BAR_TICKS,
+          durationSeconds: 3,
+          gainDb: 6,
+          muted: false,
+          mimeType: 'audio/webm',
+        },
+      },
+    };
+    expect(parseProject(JSON.stringify(version6)).audio.takes).toEqual([
+      expect.objectContaining({ assetId: 'take-1', name: 'Audio 1' }),
+    ]);
   });
 });

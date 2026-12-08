@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { AudioCapture, type AudioInputInfo } from './audio/audio-capture';
+  import {
+    audioEndTick,
+    audioPlaybackWindow,
+    dbToGain,
+    waveformPeaks,
+  } from './audio/audio-track';
   import { PartHistory } from './editing/part-history';
-  import { BrowserSynth, type SynthState } from './lib/synth';
+  import { BrowserSynth, PLAYBACK_LEAD_IN_MS, type SynthState } from './lib/synth';
   import { instrumentById } from './lib/instruments';
   import {
     MidiController,
@@ -33,7 +40,11 @@
     finishRecordedNote,
     type PendingRecordedNote,
   } from './recording/midi-recording';
-  import type { TomoeProject } from './persistence/project-file';
+  import type {
+    ProjectAudioAsset,
+    ProjectAudioTake,
+    TomoeProject,
+  } from './persistence/project-file';
   import {
     DEFAULT_BPM,
     buildPlaybackEvents,
@@ -46,6 +57,22 @@
 
   const synth = new BrowserSynth();
   const history = new PartHistory();
+  const audioCapture = new AudioCapture();
+
+  interface AudioTake {
+    assetId: string;
+    name: string;
+    blob: Blob;
+    buffer: AudioBuffer | null;
+    startTick: number;
+    durationSeconds: number;
+    gainDb: number;
+    muted: boolean;
+    mimeType: string;
+    peaks: number[];
+  }
+
+  const MAX_AUDIO_TAKES = 4;
 
   let parts: Part[] = createInitialParts();
   let activePartId = parts[0].id;
@@ -67,8 +94,10 @@
   };
   let useMidiVelocity = true;
   let isCountingIn = false;
-  let countdownValue = 3;
+  let countdownValue: number | 'Ready' = 3;
   let isRecording = false;
+  let isAudioRecording = false;
+  let countInMode: 'midi' | 'audio' = 'midi';
   let isDuplicating = false;
   let duplicateRequest = 0;
   let isHarmonyActive = false;
@@ -82,8 +111,15 @@
   let recordedNotes: Note[] = [];
   let recordingStartTick = 0;
   let pendingRecordedNotes = new Map<number, PendingRecordedNote>();
+  let audioInputs: AudioInputInfo[] = [];
+  let selectedAudioInputId = '';
+  let audioInputState: 'idle' | 'connecting' | 'ready' | 'error' = 'idle';
+  let audioInputMessage = 'Audio input not connected';
+  let audioTakes: AudioTake[] = [];
+  let audioMetronomeEnabled = true;
+  let metronomeTimer: ReturnType<typeof setInterval> | null = null;
 
-  $: transportActive = isPlaying || isRecording || isCountingIn;
+  $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
   $: activePart = parts.find((part) => part.id === activePartId) ?? parts[0];
   $: settingsPart = parts.find((part) => part.id === settingsPartId) ?? null;
@@ -91,7 +127,16 @@
   $: allNotes = allPartNotes(parts);
   $: lastPlacedTick = findLastPlacedTick(allNotes);
   $: backgroundParts = parts.filter((part) => part.visible && part.id !== activePartId);
-  $: songBars = occupiedBarCount(allNotes);
+  $: noteEndTick = playbackEndTick(allNotes);
+  $: takeEndTick = audioTakes.reduce(
+    (latest, take) => Math.max(
+      latest,
+      audioEndTick(take.startTick, take.durationSeconds, DEFAULT_BPM),
+    ),
+    0,
+  );
+  $: songEndTick = Math.max(noteEndTick, takeEndTick);
+  $: songBars = songEndTick === 0 ? 0 : Math.ceil(songEndTick / BAR_TICKS);
   $: playbackStartTick = playbackStartBar * BAR_TICKS;
   $: maximumPlaybackStartBar = Math.max(0, songBars - 1);
   $: if (!transportActive && playbackStartBar > maximumPlaybackStartBar) {
@@ -137,6 +182,9 @@
 
     try {
       await synth.start(parts, activePartId);
+      audioTakes = await Promise.all(audioTakes.map((take) =>
+        take.buffer ? take : decodeAudioTake(take, take.blob)
+      ));
       state = 'ready';
     } catch (error) {
       console.error(error);
@@ -166,6 +214,31 @@
     }
   }
 
+  async function connectAudioInput(deviceId?: string) {
+    if (transportActive) return;
+    audioInputState = 'connecting';
+    audioInputMessage = 'Connecting audio input…';
+    try {
+      audioInputs = await audioCapture.connect(deviceId);
+      const selected = deviceId
+        ? audioInputs.find((input) => input.id === deviceId)
+        : audioInputs[0];
+      selectedAudioInputId = selected?.id ?? '';
+      audioInputState = 'ready';
+      audioInputMessage = selected ? `${selected.name} ready` : 'Audio input ready';
+    } catch (error) {
+      audioInputState = 'error';
+      audioInputMessage = error instanceof Error
+        ? error.message
+        : 'The audio input could not be connected.';
+    }
+  }
+
+  function chooseAudioInput(event: Event) {
+    const id = (event.currentTarget as HTMLSelectElement).value;
+    void connectAudioInput(id);
+  }
+
   function chooseMidiInput(event: Event) {
     const id = (event.currentTarget as HTMLSelectElement).value;
     releasePerformanceNotes();
@@ -193,17 +266,53 @@
     );
   }
 
-  function loadProject(project: TomoeProject) {
+  async function loadProject(project: TomoeProject, audioBlobs: Map<string, Blob>) {
     if (transportActive) stopTransport();
     parts = cloneParts(project.parts);
     activePartId = project.workspace.activePartId;
     selectedIds = [];
     history.clear();
     placedNoteIds = [];
+    audioTakes = project.audio.takes.map((take) => ({
+      ...take,
+      blob: audioBlobs.get(take.assetId)!,
+      buffer: null,
+      peaks: [],
+    }));
     playbackStartBar = 0;
     playheadTick = 0;
     useMidiVelocity = project.settings.useMidiVelocity;
-    if (state === 'ready') synth.configureParts(parts, activePartId);
+    if (state === 'ready') {
+      synth.configureParts(parts, activePartId);
+      audioTakes = await Promise.all(audioTakes.map((take) =>
+        decodeAudioTake(take, take.blob)
+      ));
+    }
+  }
+
+  async function decodeAudioTake(
+    take: AudioTake,
+    blob: Blob,
+  ): Promise<AudioTake> {
+    const buffer = await synth.decodeAudio(blob);
+    return {
+      ...take,
+      blob,
+      buffer,
+      durationSeconds: buffer.duration,
+      peaks: waveformPeaks(
+        Array.from(
+          { length: buffer.numberOfChannels },
+          (_, channel) => buffer.getChannelData(channel),
+        ),
+      ),
+    };
+  }
+
+  function projectAudioAssets(takes: readonly AudioTake[]): ProjectAudioAsset[] {
+    return takes.map(({
+      assetId, name, startTick, durationSeconds, gainDb, muted, mimeType, blob,
+    }) => ({ assetId, name, startTick, durationSeconds, gainDb, muted, mimeType, blob }));
   }
 
   function formatPosition(tick: number) {
@@ -217,30 +326,32 @@
   }
 
   function updatePlayhead() {
-    if (!isPlaying && !isRecording) return;
+    if (!isPlaying && !isRecording && !isAudioRecording) return;
 
     const elapsedSeconds = Math.max(0, synth.currentTime - playbackStartTime);
     const elapsedTick = secondsToTicks(elapsedSeconds, DEFAULT_BPM);
-    const absoluteTick = (isRecording ? recordingStartTick : playbackStartTick) + elapsedTick;
-    if (!isRecording && absoluteTick >= transportEndTick) {
+    const recording = isRecording || isAudioRecording;
+    const absoluteTick = (recording ? recordingStartTick : playbackStartTick) + elapsedTick;
+    if (!recording && absoluteTick >= transportEndTick) {
       isPlaying = false;
       playheadTick = playbackStartTick;
       animationFrame = null;
       return;
     }
 
-    playheadTick = isRecording ? absoluteTick : Math.min(transportEndTick, absoluteTick);
+    playheadTick = recording ? absoluteTick : Math.min(transportEndTick, absoluteTick);
     animationFrame = requestAnimationFrame(updatePlayhead);
   }
 
   async function play() {
-    if (state !== 'ready' || transportActive || allNotes.length === 0) return;
+    if (state !== 'ready' || transportActive || (allNotes.length === 0 && audioTakes.length === 0)) return;
     errorMessage = '';
 
     try {
-      transportEndTick = playbackEndTick(allNotes);
+      transportEndTick = songEndTick;
       playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, playbackStartTick),
+        playbackStartTick,
       );
       playheadTick = playbackStartTick;
       isPlaying = true;
@@ -260,14 +371,14 @@
     playheadTick = playbackStartTick;
   }
 
-  function waitForCountInBeat(): Promise<void> {
+  function waitForCountInBeat(durationMs = 1000): Promise<void> {
     return new Promise((resolve) => {
       resolveCountInWait = resolve;
       countInTimer = setTimeout(() => {
         countInTimer = null;
         resolveCountInWait = null;
         resolve();
-      }, 1000);
+      }, durationMs);
     });
   }
 
@@ -295,6 +406,7 @@
     recordingBaseNotes = activeNotes.map((note) => ({ ...note }));
     recordedNotes = [];
     pendingRecordedNotes = new Map();
+    countInMode = 'midi';
     isCountingIn = true;
     const token = ++countInToken;
 
@@ -307,6 +419,7 @@
     try {
       playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        recordingStartTick,
       );
       if (token !== countInToken) {
         stopScheduledPlayback();
@@ -319,6 +432,73 @@
     } catch (error) {
       cancelCountIn();
       errorMessage = error instanceof Error ? error.message : 'Recording could not start.';
+    }
+  }
+
+  async function recordAudio() {
+    if (
+      state !== 'ready' ||
+      audioInputState !== 'ready' ||
+      transportActive
+    ) return;
+    if (audioTakes.length >= MAX_AUDIO_TAKES) {
+      errorMessage = `Tomoe can hold up to ${MAX_AUDIO_TAKES} audio layers. Clear one before recording.`;
+      return;
+    }
+
+    errorMessage = '';
+    recordingStartTick = playbackStartTick;
+    playheadTick = recordingStartTick;
+    selectedIds = [];
+    countInMode = 'audio';
+    isCountingIn = true;
+    const token = ++countInToken;
+
+    const beatDurationMs = 60_000 / DEFAULT_BPM;
+    const countInStartedAt = performance.now();
+    const countInCues = ['Ready', 3, 2, 1] as const;
+    for (const [index, value] of countInCues.entries()) {
+      countdownValue = value;
+      if (audioMetronomeEnabled) {
+        synth.scheduleMetronomeClick(synth.currentTime + 0.01, index === 0);
+      }
+      const targetTime = countInStartedAt + (index + 1) * beatDurationMs -
+        (index === countInCues.length - 1 ? PLAYBACK_LEAD_IN_MS : 0);
+      await waitForCountInBeat(Math.max(0, targetTime - performance.now()));
+      if (token !== countInToken) return;
+    }
+
+    let captureStarted = false;
+    try {
+      audioCapture.start();
+      captureStarted = true;
+      playbackStartTime = await schedulePlayback(
+        buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        recordingStartTick,
+        true,
+      );
+      if (token !== countInToken) {
+        stopScheduledPlayback();
+        await audioCapture.stop();
+        return;
+      }
+      isCountingIn = false;
+      isAudioRecording = true;
+      if (audioMetronomeEnabled) {
+        startAudioMetronome(playbackStartTime, recordingStartTick);
+      }
+      playheadTick = recordingStartTick;
+      animationFrame = requestAnimationFrame(updatePlayhead);
+    } catch (error) {
+      if (captureStarted) {
+        try {
+          await audioCapture.stop();
+        } catch {
+          // Preserve the original start/scheduling error.
+        }
+      }
+      cancelCountIn();
+      errorMessage = error instanceof Error ? error.message : 'Audio recording could not start.';
     }
   }
 
@@ -406,6 +586,37 @@
     playheadTick = playbackStartTick;
   }
 
+  async function finishAudioRecording() {
+    if (!isAudioRecording) return;
+    isAudioRecording = false;
+    if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    animationFrame = null;
+    stopScheduledPlayback();
+    playheadTick = playbackStartTick;
+
+    try {
+      const captured = await audioCapture.stop();
+      const manifest: ProjectAudioTake = {
+        assetId: crypto.randomUUID(),
+        name: `Audio ${audioTakes.length + 1}`,
+        startTick: recordingStartTick,
+        durationSeconds: 1,
+        gainDb: 0,
+        muted: false,
+        mimeType: captured.mimeType,
+      };
+      const take = await decodeAudioTake({
+        ...manifest,
+        blob: captured.blob,
+        buffer: null,
+        peaks: [],
+      }, captured.blob);
+      audioTakes = [...audioTakes, take];
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : 'The audio take could not be completed.';
+    }
+  }
+
   function stopTransport() {
     if (isCountingIn) {
       cancelCountIn();
@@ -416,11 +627,53 @@
       finishRecording();
       return;
     }
+    if (isAudioRecording) {
+      void finishAudioRecording();
+      return;
+    }
     stopPlayback();
   }
 
   function stopBeforeEdit() {
     if (transportActive) stopTransport();
+  }
+
+  function clearAudioTake(assetId: string) {
+    if (
+      controlsLocked ||
+      !audioTakes.some((take) => take.assetId === assetId) ||
+      !window.confirm('Delete this audio layer?')
+    ) return;
+    audioTakes = audioTakes.filter((take) => take.assetId !== assetId);
+  }
+
+  function adjustAudioGain(assetId: string, deltaDb: number) {
+    if (controlsLocked) return;
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, gainDb: Math.min(24, Math.max(-24, take.gainDb + deltaDb)) }
+      : take
+    );
+  }
+
+  function toggleAudioMute(assetId: string) {
+    if (controlsLocked) return;
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, muted: !take.muted }
+      : take
+    );
+  }
+
+  function renameAudioTake(assetId: string, event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const name = input.value.trim().slice(0, 40);
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, name: name || take.name }
+      : take
+    );
+  }
+
+  function formatGain(decibels: number) {
+    return `${decibels > 0 ? '+' : ''}${decibels} dB`;
   }
 
   function audition(pitch: number) {
@@ -514,12 +767,36 @@
     });
   }
 
-  async function schedulePlayback(events: readonly PlaybackEvent[]) {
+  async function schedulePlayback(
+    events: readonly PlaybackEvent[],
+    timelineStartTick: number,
+    includeAudioTake = true,
+  ) {
     const outputEvents = midiOutputEvents(events);
     midi.assertOutputsAvailable(outputEvents.map((event) => event.output));
     const startTime = await synth.scheduleSequence(events);
     try {
       midi.scheduleOutputSequence(outputEvents);
+      if (includeAudioTake) {
+        for (const take of audioTakes) {
+          if (!take.buffer) throw new Error('Start audio to prepare the saved audio layers.');
+          const window = audioPlaybackWindow(
+            take.startTick,
+            take.durationSeconds,
+            timelineStartTick,
+            DEFAULT_BPM,
+          );
+          if (window) {
+            synth.scheduleAudio(
+              take.buffer,
+              startTime,
+              window.delaySeconds,
+              window.offsetSeconds,
+              take.muted ? 0 : dbToGain(take.gainDb),
+            );
+          }
+        }
+      }
       return startTime;
     } catch (error) {
       synth.stopSequence();
@@ -528,8 +805,31 @@
   }
 
   function stopScheduledPlayback() {
+    stopAudioMetronome();
     synth.stopSequence();
     midi.stopOutputSequence();
+  }
+
+  function startAudioMetronome(startTime: number, startTick: number) {
+    stopAudioMetronome();
+    const beatSeconds = 60 / DEFAULT_BPM;
+    let nextBeat = Math.floor(startTick / TICKS_PER_BEAT);
+    let nextTime = startTime;
+    const scheduleAhead = () => {
+      const horizon = synth.currentTime + 0.2;
+      while (nextTime < horizon) {
+        synth.scheduleMetronomeClick(nextTime, nextBeat % BEATS_PER_BAR === 0);
+        nextBeat += 1;
+        nextTime += beatSeconds;
+      }
+    };
+    scheduleAhead();
+    metronomeTimer = setInterval(scheduleAhead, 50);
+  }
+
+  function stopAudioMetronome() {
+    if (metronomeTimer) clearInterval(metronomeTimer);
+    metronomeTimer = null;
   }
 
   function releasePerformanceNotes() {
@@ -616,8 +916,10 @@
 
   onDestroy(() => {
     cancelCountIn();
+    stopAudioMetronome();
     if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     midi.disconnect();
+    audioCapture.disconnect();
     synth.stopAll();
   });
 </script>
@@ -644,6 +946,7 @@
           {parts}
           {activePartId}
           {useMidiVelocity}
+          audioTakes={projectAudioAssets(audioTakes)}
           disabled={controlsLocked}
           onLoad={loadProject}
         />
@@ -725,7 +1028,7 @@
 
     {#if errorMessage}
       <div class="error-panel" role="alert">
-        <strong>We couldn’t start the instrument.</strong>
+        <strong>Something needs attention.</strong>
         <span>{errorMessage}</span>
       </div>
     {/if}
@@ -782,7 +1085,7 @@
         <button
           class="play-button"
           onclick={play}
-          disabled={state !== 'ready' || allNotes.length === 0 || controlsLocked}
+          disabled={state !== 'ready' || (allNotes.length === 0 && audioTakes.length === 0) || controlsLocked}
         >
           <span aria-hidden="true">▶</span> Play
         </button>
@@ -792,6 +1095,16 @@
           disabled={state !== 'ready' || midiStatus.state !== 'connected' || controlsLocked}
         >
           <span aria-hidden="true">●</span> Record
+        </button>
+        <button
+          class="audio-record-button"
+          onclick={recordAudio}
+          disabled={state !== 'ready' || audioInputState !== 'ready' || controlsLocked || audioTakes.length >= MAX_AUDIO_TAKES}
+          title={audioTakes.length >= MAX_AUDIO_TAKES
+            ? 'Delete an audio layer before recording another'
+            : 'Record a new audio layer from the selected start measure'}
+        >
+          <span aria-hidden="true">●</span> Audio
         </button>
         <button onclick={stopTransport} disabled={!transportActive}>
           <span aria-hidden="true">■</span> Stop
@@ -812,16 +1125,114 @@
 
     </div>
 
+    <div class="audio-track-bar" class:has-take={audioTakes.length > 0}>
+      <div class="audio-track-title">
+        <span class="audio-track-dot" aria-hidden="true"></span>
+        <strong>Audio</strong>
+      </div>
+      <button
+        class="audio-metronome-toggle"
+        class:active={audioMetronomeEnabled}
+        aria-pressed={audioMetronomeEnabled}
+        onclick={() => audioMetronomeEnabled = !audioMetronomeEnabled}
+        disabled={transportActive}
+        title="Play an accented metronome during the count-in and audio recording"
+      >Click {audioMetronomeEnabled ? 'on' : 'off'}</button>
+      <div
+        class="audio-input-status"
+        class:ready={audioInputState === 'ready'}
+        class:error={audioInputState === 'error'}
+        title={audioInputMessage}
+      >
+        {#if audioInputState === 'idle' || audioInputState === 'error'}
+          <button
+            class="connection-button"
+            onclick={() => connectAudioInput()}
+            disabled={transportActive}
+          >Connect input</button>
+        {:else if audioInputState === 'connecting'}
+          <span>Connecting…</span>
+        {:else if audioInputs.length > 1}
+          <label>
+            <span class="visually-hidden">Audio input</span>
+            <select
+              value={selectedAudioInputId}
+              onchange={chooseAudioInput}
+              disabled={transportActive}
+            >
+              {#each audioInputs as input}
+                <option value={input.id}>{input.name}</option>
+              {/each}
+            </select>
+          </label>
+        {:else}
+          <span>{audioInputs[0]?.name ?? 'Input ready'}</span>
+        {/if}
+      </div>
+      <div class="audio-take-summary">
+        {#if audioTakes.length > 0}
+          <div class="audio-layer-list">
+            {#each audioTakes as take (take.assetId)}
+              <div class="audio-layer-row">
+                <input
+                  class="audio-layer-name"
+                  value={take.name}
+                  maxlength="40"
+                  aria-label="Audio layer name"
+                  onblur={(event) => renameAudioTake(take.assetId, event)}
+                  onkeydown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
+                  disabled={controlsLocked}
+                />
+                <div class="audio-take-block" class:muted={take.muted}>
+                  <div class="audio-waveform" aria-hidden="true">
+                    {#each take.peaks as peak}
+                      <span style={`height: ${Math.max(4, peak * 100)}%`}></span>
+                    {/each}
+                  </div>
+                  <span>
+                    measure {Math.floor(take.startTick / BAR_TICKS) + 1}
+                    · {take.durationSeconds.toFixed(1)}s
+                  </span>
+                </div>
+                <div class="audio-take-controls" aria-label={`${take.name} controls`}>
+                  <button
+                    class:active={take.muted}
+                    aria-pressed={take.muted}
+                    onclick={() => toggleAudioMute(take.assetId)}
+                    disabled={controlsLocked}
+                  >{take.muted ? 'Muted' : 'Mute'}</button>
+                  <button
+                    onclick={() => adjustAudioGain(take.assetId, -3)}
+                    disabled={controlsLocked || take.gainDb <= -24}
+                    aria-label={`Decrease ${take.name} level by 3 decibels`}
+                  >−</button>
+                  <output aria-label={`${take.name} playback level`}>{formatGain(take.gainDb)}</output>
+                  <button
+                    onclick={() => adjustAudioGain(take.assetId, 3)}
+                    disabled={controlsLocked || take.gainDb >= 24}
+                    aria-label={`Increase ${take.name} level by 3 decibels`}
+                  >+</button>
+                </div>
+                <button onclick={() => clearAudioTake(take.assetId)} disabled={controlsLocked}>Delete</button>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <span>No audio layers · connect an input to record</span>
+        {/if}
+      </div>
+    </div>
+
     <div class="roll-stage">
       {#if isCountingIn}
         <div class="recording-overlay count-in" role="status" aria-live="assertive">
-          <strong>{countdownValue}</strong>
-          <span>Recording starts…</span>
+          <strong class:word={typeof countdownValue === 'string'}>{countdownValue}</strong>
+          <span>{countInMode === 'audio' ? 'One measure count-in…' : 'Recording starts…'}</span>
         </div>
-      {:else if isRecording}
+      {:else if isRecording || isAudioRecording}
         <div class="recording-overlay recording-now" role="status">
           <span class="recording-dot"></span>
-          <strong>Recording</strong>
+          <strong>{isAudioRecording ? 'Recording audio' : 'Recording MIDI'}</strong>
         </div>
       {/if}
 
@@ -834,9 +1245,9 @@
         {duplicateRequest}
         {lastPlacedTick}
         {playbackStartBar}
-        isPlaying={isPlaying || isRecording}
+        isPlaying={isPlaying || isRecording || isAudioRecording}
         {playheadTick}
-        disabled={isCountingIn || isRecording}
+        disabled={isCountingIn || isRecording || isAudioRecording}
         onNotesChange={previewNotes}
         onCommit={commitNotes}
         onSelect={selectNotes}
@@ -853,7 +1264,7 @@
     <footer>
       <span>{allNotes.length} {allNotes.length === 1 ? 'note' : 'notes'} · {activeNotes.length} in {activePart.name}</span>
       <span>{isHarmonyActive ? `Harmony lens · measure ${harmonyBarIndex + 1}` : 'Sixteenth-note grid'}</span>
-      <span>{isRecording ? 'Recording MIDI' : isCountingIn ? 'Get ready…' : isDuplicating ? 'Duplicate: move, then click · Esc to cancel' : isHarmonyActive ? 'Green fits · gold adds tension · red clashes' : selectedIds.length > 1 ? `${selectedIds.length} notes selected` : selectedIds.length === 1 ? 'Note selected' : 'Ready for a note'}</span>
+      <span>{isAudioRecording ? 'Recording audio input' : isRecording ? 'Recording MIDI' : isCountingIn ? 'Get ready…' : isDuplicating ? 'Duplicate: move, then click · Esc to cancel' : isHarmonyActive ? 'Green fits · gold adds tension · red clashes' : selectedIds.length > 1 ? `${selectedIds.length} notes selected` : selectedIds.length === 1 ? 'Note selected' : 'Ready for a note'}</span>
     </footer>
   </section>
 </main>

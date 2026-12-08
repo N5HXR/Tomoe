@@ -4,7 +4,7 @@ import type { PlaybackEvent } from '../transport/schedule';
 
 const TEST_VELOCITY = 100;
 const AUDITION_DURATION_MS = 560;
-const PLAYBACK_LEAD_IN_MS = 60;
+export const PLAYBACK_LEAD_IN_MS = 60;
 const PART_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 
 export interface SynthPart {
@@ -23,6 +23,8 @@ export class BrowserSynth {
   private noteTimer: ReturnType<typeof setTimeout> | null = null;
   private auditionPitch: number | null = null;
   private liveNotes = new Map<number, number>();
+  private audioSources = new Set<AudioBufferSourceNode>();
+  private metronomeSources = new Set<OscillatorNode>();
   private partChannels = new Map<string, number>();
   private activePartId = '';
 
@@ -185,12 +187,65 @@ export class BrowserSynth {
     return startTime;
   }
 
+  async decodeAudio(blob: Blob): Promise<AudioBuffer> {
+    if (!this.context) throw new Error('Start audio before using an audio take.');
+    return this.context.decodeAudioData(await blob.arrayBuffer());
+  }
+
+  scheduleAudio(
+    buffer: AudioBuffer,
+    transportStartTime: number,
+    delaySeconds: number,
+    offsetSeconds: number,
+    gainValue = 1,
+  ): void {
+    if (!this.context) throw new Error('The instrument is not ready yet.');
+    if (offsetSeconds >= buffer.duration) return;
+    const source = this.context.createBufferSource();
+    const gain = this.context.createGain();
+    source.buffer = buffer;
+    gain.gain.value = Math.max(0, gainValue);
+    source.connect(gain);
+    gain.connect(this.context.destination);
+    source.addEventListener('ended', () => this.audioSources.delete(source), { once: true });
+    this.audioSources.add(source);
+    source.start(
+      Math.max(this.context.currentTime, transportStartTime + Math.max(0, delaySeconds)),
+      Math.max(0, offsetSeconds),
+    );
+  }
+
+  scheduleMetronomeClick(startTime: number, accented: boolean): void {
+    if (!this.context) throw new Error('The instrument is not ready yet.');
+    const start = Math.max(this.context.currentTime, startTime);
+    const oscillator = this.context.createOscillator();
+    const gain = this.context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = accented ? 1320 : 880;
+    gain.gain.setValueAtTime(accented ? 0.18 : 0.1, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.055);
+    oscillator.connect(gain);
+    gain.connect(this.context.destination);
+    oscillator.addEventListener('ended', () => {
+      this.metronomeSources.delete(oscillator);
+      oscillator.disconnect();
+      gain.disconnect();
+    }, { once: true });
+    this.metronomeSources.add(oscillator);
+    oscillator.start(start);
+    oscillator.stop(start + 0.06);
+  }
+
   stopSequence(): void {
     if (this.sequencer && this.sequencerClientId !== null) {
       this.sequencer.removeAllEventsFromClient(this.sequencerClientId);
     }
     this.stopAudition();
     this.releaseLiveNotes();
+    for (const source of this.audioSources) source.stop();
+    this.audioSources.clear();
+    for (const source of this.metronomeSources) source.stop();
+    this.metronomeSources.clear();
     for (const channel of this.partChannels.values()) {
       this.synth?.midiAllSoundsOff(channel);
     }

@@ -424,6 +424,16 @@ h1 {
   color: #df7568;
 }
 
+.transport-actions .audio-record-button:not(:disabled) {
+  border-color: #59766f;
+  color: #d0e3dd;
+  background: #293b37;
+}
+
+.transport-actions .audio-record-button span {
+  color: #7fc0b0;
+}
+
 .transport-actions button:disabled {
   color: #5e645e;
   cursor: default;
@@ -451,6 +461,216 @@ h1 {
   margin-left: 3px;
   color: #caa875;
   font-size: 1rem;
+}
+
+.audio-track-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 38px;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  border: 1px solid #3c4743;
+  border-radius: 10px;
+  color: #8e9893;
+  background: #19201d;
+  font-size: 0.72rem;
+}
+
+.audio-track-bar.has-take {
+  border-color: #4d6a62;
+}
+
+.audio-track-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #bfd0ca;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding-top: 7px;
+}
+
+.audio-track-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #70aa9c;
+}
+
+.audio-metronome-toggle {
+  min-height: 28px;
+  margin-top: 1px;
+  padding: 0 9px;
+  border: 1px solid #48534f;
+  border-radius: 7px;
+  color: #8e9893;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.audio-metronome-toggle.active {
+  border-color: #6a7d58;
+  color: #c8d7b6;
+  background: #2d3828;
+}
+
+.audio-metronome-toggle:disabled {
+  color: #626b67;
+  cursor: default;
+}
+
+.audio-input-status {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.audio-input-status.ready {
+  color: #a9c5bb;
+}
+
+.audio-input-status.error {
+  color: #d69c88;
+}
+
+.audio-input-status select {
+  max-width: 260px;
+  min-height: 28px;
+  padding: 0 28px 0 8px;
+  border: 1px solid #46534e;
+  border-radius: 8px;
+  color: #d6ddd9;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+}
+
+.audio-take-summary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.audio-layer-list {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.audio-layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.audio-layer-name {
+  width: 92px;
+  min-height: 27px;
+  padding: 0 7px;
+  border: 1px solid #46534e;
+  border-radius: 6px;
+  color: #c8d5d0;
+  background: #202824;
+  font: inherit;
+  font-weight: 700;
+}
+
+.audio-take-block {
+  position: relative;
+  flex: 1;
+  min-width: 150px;
+  max-width: 520px;
+  min-height: 28px;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 1px solid #53756c;
+  border-radius: 6px;
+  color: #cce0da;
+  background: linear-gradient(90deg, #29433c, #21342f);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-take-block.muted {
+  opacity: 0.52;
+}
+
+.audio-take-block > span {
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 3px #16201d;
+}
+
+.audio-waveform {
+  position: absolute;
+  inset: 3px 5px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.34;
+}
+
+.audio-waveform span {
+  flex: 1;
+  min-width: 1px;
+  border-radius: 1px;
+  background: #8ed1c0;
+}
+
+.audio-take-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.audio-take-controls output {
+  min-width: 48px;
+  color: #b9c9c3;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.audio-take-summary .audio-take-controls button {
+  min-width: 27px;
+  padding: 0 6px;
+}
+
+.audio-take-summary .audio-take-controls button:first-child {
+  min-width: 49px;
+}
+
+.audio-take-summary .audio-take-controls button.active {
+  border-color: #81564f;
+  color: #e1bbb3;
+  background: #3c2926;
+}
+
+.audio-take-summary button {
+  min-height: 27px;
+  padding: 0 9px;
+  border: 1px solid #48534f;
+  border-radius: 7px;
+  color: #aab5b0;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.audio-take-summary button:disabled {
+  color: #626b67;
+  cursor: default;
 }
 
 .roll-stage {
@@ -482,6 +702,10 @@ h1 {
   font-size: clamp(5rem, 12vw, 9rem);
   font-weight: 500;
   line-height: 0.9;
+}
+
+.recording-overlay.count-in strong.word {
+  font-size: clamp(3rem, 8vw, 6rem);
 }
 
 .recording-overlay.count-in span {

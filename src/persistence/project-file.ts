@@ -11,8 +11,23 @@ import {
 import { DEFAULT_BPM } from '../transport/schedule';
 
 export const TOMOE_PROJECT_FORMAT = 'tomoe-project';
-export const TOMOE_PROJECT_VERSION = 5;
+export const TOMOE_PROJECT_VERSION = 7;
 export const TOMOE_FILE_EXTENSION = '.tomoe.json';
+export const TOMOE_BUNDLE_EXTENSION = '.tomoe.zip';
+
+export interface ProjectAudioTake {
+  assetId: string;
+  name: string;
+  startTick: number;
+  durationSeconds: number;
+  gainDb: number;
+  muted: boolean;
+  mimeType: string;
+}
+
+export interface ProjectAudioAsset extends ProjectAudioTake {
+  blob: Blob;
+}
 
 export interface TomoeProject {
   format: typeof TOMOE_PROJECT_FORMAT;
@@ -27,6 +42,7 @@ export interface TomoeProject {
   parts: Part[];
   workspace: { activePartId: string };
   settings: { useMidiVelocity: boolean };
+  audio: { takes: ProjectAudioTake[] };
 }
 
 interface LegacyTrack {
@@ -52,11 +68,17 @@ interface LegacyPartsProject {
   settings: TomoeProject['settings'];
 }
 
+interface Version6Project extends Omit<TomoeProject, 'version' | 'audio'> {
+  version: 6;
+  audio: { take: Omit<ProjectAudioTake, 'name'> | null };
+}
+
 export interface ProjectContent {
   name: string;
   parts: readonly Part[];
   activePartId: string;
   useMidiVelocity: boolean;
+  audioTakes?: readonly ProjectAudioTake[];
   createdAt?: string;
 }
 
@@ -93,6 +115,7 @@ export function createProjectDocument(
     parts,
     workspace: { activePartId: content.activePartId },
     settings: { useMidiVelocity: content.useMidiVelocity },
+    audio: { takes: (content.audioTakes ?? []).map((take) => ({ ...take })) },
   };
 }
 
@@ -123,16 +146,28 @@ export function parseProject(text: string): TomoeProject {
     return migrateLegacy(value as unknown as LegacyProject);
   }
 
-  if (value.version === 3 || value.version === 4) {
+  if (value.version === 3 || value.version === 4 || value.version === 5) {
     validateMetadata(value.metadata);
     validateSong(value.song);
     validateParts(value.parts, value.version);
-    validateLegacyWorkspace(value.workspace, value.parts as LegacySavedPart[]);
+    if (value.version === 5) validateWorkspace(value.workspace, value.parts as Part[]);
+    else validateLegacyWorkspace(value.workspace, value.parts as LegacySavedPart[]);
     validateSettings(value.settings);
     return migratePartsProject(
       value as unknown as LegacyPartsProject,
       value.version === 3,
+      value.version === 5,
     );
+  }
+
+  if (value.version === 6) {
+    validateMetadata(value.metadata);
+    validateSong(value.song);
+    validateParts(value.parts, 6);
+    validateWorkspace(value.workspace, value.parts as Part[]);
+    validateSettings(value.settings);
+    validateVersion6Audio(value.audio);
+    return migrateVersion6(value as unknown as Version6Project);
   }
 
   if (value.version !== TOMOE_PROJECT_VERSION) {
@@ -143,6 +178,7 @@ export function parseProject(text: string): TomoeProject {
   validateParts(value.parts, TOMOE_PROJECT_VERSION);
   validateWorkspace(value.workspace, value.parts as Part[]);
   validateSettings(value.settings);
+  validateAudio(value.audio);
   return value as unknown as TomoeProject;
 }
 
@@ -151,6 +187,10 @@ export function projectFileName(name: string): string {
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
     .replace(/[. ]+$/g, '');
   return `${safe || 'Tomoe idea'}${TOMOE_FILE_EXTENSION}`;
+}
+
+export function projectBundleName(name: string): string {
+  return projectFileName(name).replace(TOMOE_FILE_EXTENSION, TOMOE_BUNDLE_EXTENSION);
 }
 
 function migrateLegacy(legacy: LegacyProject): TomoeProject {
@@ -169,14 +209,19 @@ function migrateLegacy(legacy: LegacyProject): TomoeProject {
     parts,
     workspace: { activePartId: activePart.id },
     settings: { ...legacy.settings },
+    audio: { takes: [] },
   };
 }
 
 function migratePartsProject(
   project: LegacyPartsProject,
   fillSlots: boolean,
+  preserveMidiOutput = false,
 ): TomoeProject {
-  const migrated = project.parts.map((part) => ({ ...part, midiOutput: null }));
+  const migrated: Part[] = project.parts.map((part) => ({
+    ...part,
+    midiOutput: preserveMidiOutput ? (part as Part).midiOutput : null,
+  }));
   return {
     format: TOMOE_PROJECT_FORMAT,
     version: TOMOE_PROJECT_VERSION,
@@ -185,6 +230,19 @@ function migratePartsProject(
     parts: fillSlots ? fillPartSlots(migrated) : migrated,
     workspace: { ...project.workspace },
     settings: { ...project.settings },
+    audio: { takes: [] },
+  };
+}
+
+function migrateVersion6(project: Version6Project): TomoeProject {
+  return {
+    ...project,
+    version: TOMOE_PROJECT_VERSION,
+    audio: {
+      takes: project.audio.take
+        ? [{ ...project.audio.take, name: 'Audio 1' }]
+        : [],
+    },
   };
 }
 
@@ -234,7 +292,7 @@ function validateLegacyTrack(value: unknown, maximumEnd: number): asserts value 
   validateNotes(value.notes, new Set(), maximumEnd);
 }
 
-function validateParts(value: unknown, version: 3 | 4 | 5): asserts value is Part[] {
+function validateParts(value: unknown, version: 3 | 4 | 5 | 6 | 7): asserts value is Part[] {
   const legacyVersion3 = version === 3;
   if (
     !Array.isArray(value) ||
@@ -266,8 +324,8 @@ function validateParts(value: unknown, version: 3 | 4 | 5): asserts value is Par
     if (legacyVersion3 && instrumentId === null) {
       throw new Error('A legacy part is missing its instrument.');
     }
-    const midiOutput = version === 5 ? validateMidiOutput(item.midiOutput) : null;
-    if (version === 5 && instrumentId !== null && midiOutput !== null) {
+    const midiOutput = version >= 5 ? validateMidiOutput(item.midiOutput) : null;
+    if (version >= 5 && instrumentId !== null && midiOutput !== null) {
       throw new Error('A part cannot use FluidSynth and MIDI Out at the same time.');
     }
     if (typeof item.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.color)) {
@@ -343,6 +401,52 @@ function validateNotes(value: unknown[], ids: Set<string>, maximumEnd: number) {
 function validateSettings(value: unknown): asserts value is TomoeProject['settings'] {
   if (!isRecord(value) || typeof value.useMidiVelocity !== 'boolean') {
     throw new Error('Project settings are missing or invalid.');
+  }
+}
+
+function validateVersion6Audio(value: unknown) {
+  if (!isRecord(value) || !('take' in value)) {
+    throw new Error('Project audio settings are missing.');
+  }
+  if (value.take === null) return;
+  validateAudioTake(value.take, false, new Set());
+}
+
+function validateAudio(value: unknown): asserts value is TomoeProject['audio'] {
+  if (!isRecord(value) || !Array.isArray(value.takes) || value.takes.length > 4) {
+    throw new Error('Project audio settings are missing or invalid.');
+  }
+  const assetIds = new Set<string>();
+  for (const take of value.takes) validateAudioTake(take, true, assetIds);
+}
+
+function validateAudioTake(value: unknown, requireName: boolean, assetIds: Set<string>) {
+  if (!isRecord(value)) throw new Error('A saved audio layer is invalid.');
+  const assetId = asString(value.assetId, 'Audio asset id').trim();
+  const mimeType = asString(value.mimeType, 'Audio media type').trim();
+  if (!assetId || assetId.length > 128 || !mimeType.startsWith('audio/')) {
+    throw new Error('A saved audio layer is invalid.');
+  }
+  if (assetIds.has(assetId)) throw new Error('The project contains duplicate audio asset ids.');
+  assetIds.add(assetId);
+  if (requireName) {
+    const name = asString(value.name, 'Audio layer name').trim();
+    if (!name || name.length > 40) throw new Error('An audio layer name is invalid.');
+  }
+  if (!Number.isSafeInteger(value.startTick) || (value.startTick as number) < 0) {
+    throw new Error('The audio take start is invalid.');
+  }
+  if (
+    typeof value.durationSeconds !== 'number' ||
+    !Number.isFinite(value.durationSeconds) ||
+    value.durationSeconds <= 0 ||
+    value.durationSeconds > 24 * 60 * 60
+  ) throw new Error('The audio take duration is invalid.');
+  if (!isIntegerBetween(value.gainDb, -24, 24)) {
+    throw new Error('The audio take level is invalid.');
+  }
+  if (typeof value.muted !== 'boolean') {
+    throw new Error('The audio take mute setting is invalid.');
   }
 }
 

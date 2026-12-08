@@ -2,21 +2,23 @@
   import { onMount } from 'svelte';
   import type { Part } from '../model/part';
   import { BrowserProjectStore } from '../persistence/browser-project-store';
+  import { createProjectBundle, loadProjectFile } from '../persistence/project-bundle';
   import {
     createProjectDocument,
     normalizeProjectName,
-    parseProject,
-    projectFileName,
-    serializeProject,
+    projectBundleName,
+    TOMOE_BUNDLE_EXTENSION,
     TOMOE_FILE_EXTENSION,
+    type ProjectAudioAsset,
     type TomoeProject,
   } from '../persistence/project-file';
 
   export let parts: Part[];
   export let activePartId: string;
   export let useMidiVelocity: boolean;
+  export let audioTakes: ProjectAudioAsset[] = [];
   export let disabled = false;
-  export let onLoad: (project: TomoeProject) => void;
+  export let onLoad: (project: TomoeProject, audioBlobs: Map<string, Blob>) => void | Promise<void>;
 
   type ProjectPickerOptions = {
     types: Array<{
@@ -35,9 +37,16 @@
     } & ProjectPickerOptions) => Promise<FileSystemFileHandle[]>;
   };
 
-  const projectFileTypes = [
+  const projectBundleTypes = [
     {
-      description: 'Tomoe project',
+      description: 'Tomoe project bundle',
+      accept: { 'application/zip': [TOMOE_BUNDLE_EXTENSION] },
+    },
+  ];
+  const projectOpenTypes = [
+    ...projectBundleTypes,
+    {
+      description: 'Legacy Tomoe JSON project',
       accept: { 'application/json': [TOMOE_FILE_EXTENSION] },
     },
   ];
@@ -85,6 +94,7 @@
       parts,
       activePartId,
       useMidiVelocity,
+      audioTakes: audioTakes.map(({ blob: _blob, ...take }) => take),
       createdAt,
     };
   }
@@ -96,7 +106,7 @@
       : undefined;
   }
 
-  function saveToBrowser() {
+  async function saveToBrowser() {
     if (disabled) return;
     clearMessage();
     try {
@@ -110,7 +120,14 @@
       const document = createProjectDocument(
         content(name, createdAtFor(name, existing)),
       );
-      store.save(document, true);
+      if (audioTakes.length > 0) {
+        try {
+          await navigator.storage?.persist?.();
+        } catch {
+          // IndexedDB remains available as best-effort storage if persistence is denied.
+        }
+      }
+      await store.save(document, audioBlobMap(), true);
       adoptMetadata(document);
       selectedBrowserProject = document.metadata.name;
       refreshBrowserProjects();
@@ -120,17 +137,17 @@
     }
   }
 
-  function openFromBrowser() {
+  async function openFromBrowser() {
     if (disabled || !selectedBrowserProject) return;
     clearMessage();
     try {
-      const document = store.get(selectedBrowserProject);
-      if (!document) throw new Error('That browser save could not be found.');
-      if (!confirmOpen(document.metadata.name)) return;
-      applyLoadedProject(document);
+      const loaded = await store.load(selectedBrowserProject);
+      if (!loaded) throw new Error('That browser save could not be found.');
+      if (!confirmOpen(loaded.project.metadata.name)) return;
+      await applyLoadedProject(loaded.project, loaded.audioBlobs);
       currentFileHandle = null;
       currentFileProjectName = null;
-      report(`Opened “${document.metadata.name}” from this browser.`);
+      report(`Opened “${loaded.project.metadata.name}” from this browser.`);
     } catch (error) {
       reportError(error);
     }
@@ -144,7 +161,7 @@
       const document = createProjectDocument(
         content(name, createdAtFor(name)),
       );
-      const text = serializeProject(document);
+      const bundle = await createProjectBundle(document, audioBlobMap());
       const pickerWindow = window as ProjectPickerWindow;
 
       if (pickerWindow.showSaveFilePicker) {
@@ -156,23 +173,23 @@
           if (!window.confirm(`Replace the file “${handle.name}”?`)) return;
         } else {
           handle = await pickerWindow.showSaveFilePicker({
-            suggestedName: projectFileName(name),
-            types: projectFileTypes,
+            suggestedName: projectBundleName(name),
+            types: projectBundleTypes,
             excludeAcceptAllOption: false,
           });
         }
 
         const writable = await handle.createWritable();
-        await writable.write(text);
+        await writable.write(bundle);
         await writable.close();
         currentFileHandle = handle;
         currentFileProjectName = name;
         adoptMetadata(document);
         report(`Saved “${handle.name}”.`);
       } else {
-        downloadText(projectFileName(name), text);
+        downloadBlob(projectBundleName(name), bundle);
         adoptMetadata(document);
-        report(`Downloaded “${projectFileName(name)}”.`);
+        report(`Downloaded “${projectBundleName(name)}”.`);
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -191,7 +208,7 @@
     try {
       const [handle] = await pickerWindow.showOpenFilePicker({
         multiple: false,
-        types: projectFileTypes,
+        types: projectOpenTypes,
         excludeAcceptAllOption: false,
       });
       if (handle) await loadFile(await handle.getFile());
@@ -212,26 +229,30 @@
   async function loadFile(file: File) {
     clearMessage();
     try {
-      const document = parseProject(await file.text());
-      if (!confirmOpen(document.metadata.name)) return;
-      applyLoadedProject(document);
+      const loaded = await loadProjectFile(file);
+      if (!confirmOpen(loaded.project.metadata.name)) return;
+      await applyLoadedProject(loaded.project, loaded.audioBlobs);
       currentFileHandle = null;
       currentFileProjectName = null;
-      report(`Opened “${document.metadata.name}” from ${file.name}.`);
+      report(`Opened “${loaded.project.metadata.name}” from ${file.name}.`);
     } catch (error) {
       reportError(error);
     }
   }
 
   function confirmOpen(name: string) {
-    return parts.every((part) => part.notes.length === 0) ||
+    return (parts.every((part) => part.notes.length === 0) && audioTakes.length === 0) ||
       window.confirm(`Open “${name}” and replace the current piano roll?`);
   }
 
-  function applyLoadedProject(document: TomoeProject) {
+  async function applyLoadedProject(document: TomoeProject, audioBlobs: Map<string, Blob>) {
     adoptMetadata(document);
     selectedBrowserProject = document.metadata.name;
-    onLoad(document);
+    await onLoad(document, audioBlobs);
+  }
+
+  function audioBlobMap() {
+    return new Map(audioTakes.map((take) => [take.assetId, take.blob]));
   }
 
   function adoptMetadata(document: TomoeProject) {
@@ -240,8 +261,8 @@
     currentCreatedAt = document.metadata.createdAt;
   }
 
-  function downloadText(filename: string, text: string) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  function downloadBlob(filename: string, blob: Blob) {
+    const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = filename;
@@ -304,7 +325,7 @@
       <section class="project-group" aria-labelledby="save-heading">
         <div>
           <h3 id="save-heading">Save</h3>
-          <p>Keep this idea in Chrome or download a portable project file.</p>
+          <p>Keep this idea in Chrome or download one portable project bundle.</p>
         </div>
         <div class="project-actions" aria-label="Save project actions">
           <button onclick={saveToBrowser} disabled={disabled}>Save in browser</button>
@@ -315,7 +336,7 @@
       <section class="project-group" aria-labelledby="open-heading">
         <div>
           <h3 id="open-heading">Open</h3>
-          <p>Choose a browser save or open a <code>{TOMOE_FILE_EXTENSION}</code> file.</p>
+          <p>Choose a browser save or open a <code>{TOMOE_BUNDLE_EXTENSION}</code> bundle. Older <code>{TOMOE_FILE_EXTENSION}</code> files still work.</p>
         </div>
         <div class="browser-saves">
           <label>
@@ -341,7 +362,7 @@
       class="hidden-file"
       bind:this={fileInput}
       type="file"
-      accept={TOMOE_FILE_EXTENSION}
+      accept={`${TOMOE_BUNDLE_EXTENSION},${TOMOE_FILE_EXTENSION}`}
       onchange={openFile}
     />
 
