@@ -424,6 +424,16 @@ h1 {
   color: #df7568;
 }
 
+.transport-actions .audio-record-button:not(:disabled) {
+  border-color: #59766f;
+  color: #d0e3dd;
+  background: #293b37;
+}
+
+.transport-actions .audio-record-button span {
+  color: #7fc0b0;
+}
+
 .transport-actions button:disabled {
   color: #5e645e;
   cursor: default;
@@ -451,6 +461,104 @@ h1 {
   margin-left: 3px;
   color: #caa875;
   font-size: 1rem;
+}
+
+.audio-track-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  border: 1px solid #3c4743;
+  border-radius: 10px;
+  color: #8e9893;
+  background: #19201d;
+  font-size: 0.72rem;
+}
+
+.audio-track-bar.has-take {
+  border-color: #4d6a62;
+}
+
+.audio-track-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #bfd0ca;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.audio-track-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #70aa9c;
+}
+
+.audio-input-status {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.audio-input-status.ready {
+  color: #a9c5bb;
+}
+
+.audio-input-status.error {
+  color: #d69c88;
+}
+
+.audio-input-status select {
+  max-width: 260px;
+  min-height: 28px;
+  padding: 0 28px 0 8px;
+  border: 1px solid #46534e;
+  border-radius: 8px;
+  color: #d6ddd9;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+}
+
+.audio-take-summary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.audio-take-block {
+  min-width: 150px;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 1px solid #53756c;
+  border-radius: 6px;
+  color: #cce0da;
+  background: linear-gradient(90deg, #29433c, #21342f);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-take-summary button {
+  min-height: 27px;
+  padding: 0 9px;
+  border: 1px solid #48534f;
+  border-radius: 7px;
+  color: #aab5b0;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.audio-take-summary button:disabled {
+  color: #626b67;
+  cursor: default;
 }
 
 .roll-stage {

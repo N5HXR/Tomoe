@@ -23,6 +23,7 @@ export class BrowserSynth {
   private noteTimer: ReturnType<typeof setTimeout> | null = null;
   private auditionPitch: number | null = null;
   private liveNotes = new Map<number, number>();
+  private audioSources = new Set<AudioBufferSourceNode>();
   private partChannels = new Map<string, number>();
   private activePartId = '';
 
@@ -185,12 +186,38 @@ export class BrowserSynth {
     return startTime;
   }
 
+  async decodeAudio(blob: Blob): Promise<AudioBuffer> {
+    if (!this.context) throw new Error('Start audio before using an audio take.');
+    return this.context.decodeAudioData(await blob.arrayBuffer());
+  }
+
+  scheduleAudio(
+    buffer: AudioBuffer,
+    transportStartTime: number,
+    delaySeconds: number,
+    offsetSeconds: number,
+  ): void {
+    if (!this.context) throw new Error('The instrument is not ready yet.');
+    if (offsetSeconds >= buffer.duration) return;
+    const source = this.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.context.destination);
+    source.addEventListener('ended', () => this.audioSources.delete(source), { once: true });
+    this.audioSources.add(source);
+    source.start(
+      Math.max(this.context.currentTime, transportStartTime + Math.max(0, delaySeconds)),
+      Math.max(0, offsetSeconds),
+    );
+  }
+
   stopSequence(): void {
     if (this.sequencer && this.sequencerClientId !== null) {
       this.sequencer.removeAllEventsFromClient(this.sequencerClientId);
     }
     this.stopAudition();
     this.releaseLiveNotes();
+    for (const source of this.audioSources) source.stop();
+    this.audioSources.clear();
     for (const channel of this.partChannels.values()) {
       this.synth?.midiAllSoundsOff(channel);
     }

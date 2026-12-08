@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { AudioCapture, type AudioInputInfo } from './audio/audio-capture';
+  import { audioEndTick, audioPlaybackWindow } from './audio/audio-track';
   import { PartHistory } from './editing/part-history';
   import { BrowserSynth, type SynthState } from './lib/synth';
   import { instrumentById } from './lib/instruments';
@@ -46,6 +48,14 @@
 
   const synth = new BrowserSynth();
   const history = new PartHistory();
+  const audioCapture = new AudioCapture();
+
+  interface AudioTake {
+    blob: Blob;
+    buffer: AudioBuffer;
+    startTick: number;
+    durationSeconds: number;
+  }
 
   let parts: Part[] = createInitialParts();
   let activePartId = parts[0].id;
@@ -69,6 +79,8 @@
   let isCountingIn = false;
   let countdownValue = 3;
   let isRecording = false;
+  let isAudioRecording = false;
+  let countInMode: 'midi' | 'audio' = 'midi';
   let isDuplicating = false;
   let duplicateRequest = 0;
   let isHarmonyActive = false;
@@ -82,8 +94,13 @@
   let recordedNotes: Note[] = [];
   let recordingStartTick = 0;
   let pendingRecordedNotes = new Map<number, PendingRecordedNote>();
+  let audioInputs: AudioInputInfo[] = [];
+  let selectedAudioInputId = '';
+  let audioInputState: 'idle' | 'connecting' | 'ready' | 'error' = 'idle';
+  let audioInputMessage = 'Audio input not connected';
+  let audioTake: AudioTake | null = null;
 
-  $: transportActive = isPlaying || isRecording || isCountingIn;
+  $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
   $: activePart = parts.find((part) => part.id === activePartId) ?? parts[0];
   $: settingsPart = parts.find((part) => part.id === settingsPartId) ?? null;
@@ -91,7 +108,12 @@
   $: allNotes = allPartNotes(parts);
   $: lastPlacedTick = findLastPlacedTick(allNotes);
   $: backgroundParts = parts.filter((part) => part.visible && part.id !== activePartId);
-  $: songBars = occupiedBarCount(allNotes);
+  $: noteEndTick = playbackEndTick(allNotes);
+  $: takeEndTick = audioTake
+    ? audioEndTick(audioTake.startTick, audioTake.durationSeconds, DEFAULT_BPM)
+    : 0;
+  $: songEndTick = Math.max(noteEndTick, takeEndTick);
+  $: songBars = songEndTick === 0 ? 0 : Math.ceil(songEndTick / BAR_TICKS);
   $: playbackStartTick = playbackStartBar * BAR_TICKS;
   $: maximumPlaybackStartBar = Math.max(0, songBars - 1);
   $: if (!transportActive && playbackStartBar > maximumPlaybackStartBar) {
@@ -166,6 +188,31 @@
     }
   }
 
+  async function connectAudioInput(deviceId?: string) {
+    if (transportActive) return;
+    audioInputState = 'connecting';
+    audioInputMessage = 'Connecting audio input…';
+    try {
+      audioInputs = await audioCapture.connect(deviceId);
+      const selected = deviceId
+        ? audioInputs.find((input) => input.id === deviceId)
+        : audioInputs[0];
+      selectedAudioInputId = selected?.id ?? '';
+      audioInputState = 'ready';
+      audioInputMessage = selected ? `${selected.name} ready` : 'Audio input ready';
+    } catch (error) {
+      audioInputState = 'error';
+      audioInputMessage = error instanceof Error
+        ? error.message
+        : 'The audio input could not be connected.';
+    }
+  }
+
+  function chooseAudioInput(event: Event) {
+    const id = (event.currentTarget as HTMLSelectElement).value;
+    void connectAudioInput(id);
+  }
+
   function chooseMidiInput(event: Event) {
     const id = (event.currentTarget as HTMLSelectElement).value;
     releasePerformanceNotes();
@@ -200,6 +247,7 @@
     selectedIds = [];
     history.clear();
     placedNoteIds = [];
+    audioTake = null;
     playbackStartBar = 0;
     playheadTick = 0;
     useMidiVelocity = project.settings.useMidiVelocity;
@@ -217,30 +265,32 @@
   }
 
   function updatePlayhead() {
-    if (!isPlaying && !isRecording) return;
+    if (!isPlaying && !isRecording && !isAudioRecording) return;
 
     const elapsedSeconds = Math.max(0, synth.currentTime - playbackStartTime);
     const elapsedTick = secondsToTicks(elapsedSeconds, DEFAULT_BPM);
-    const absoluteTick = (isRecording ? recordingStartTick : playbackStartTick) + elapsedTick;
-    if (!isRecording && absoluteTick >= transportEndTick) {
+    const recording = isRecording || isAudioRecording;
+    const absoluteTick = (recording ? recordingStartTick : playbackStartTick) + elapsedTick;
+    if (!recording && absoluteTick >= transportEndTick) {
       isPlaying = false;
       playheadTick = playbackStartTick;
       animationFrame = null;
       return;
     }
 
-    playheadTick = isRecording ? absoluteTick : Math.min(transportEndTick, absoluteTick);
+    playheadTick = recording ? absoluteTick : Math.min(transportEndTick, absoluteTick);
     animationFrame = requestAnimationFrame(updatePlayhead);
   }
 
   async function play() {
-    if (state !== 'ready' || transportActive || allNotes.length === 0) return;
+    if (state !== 'ready' || transportActive || (allNotes.length === 0 && !audioTake)) return;
     errorMessage = '';
 
     try {
-      transportEndTick = playbackEndTick(allNotes);
+      transportEndTick = songEndTick;
       playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, playbackStartTick),
+        playbackStartTick,
       );
       playheadTick = playbackStartTick;
       isPlaying = true;
@@ -295,6 +345,7 @@
     recordingBaseNotes = activeNotes.map((note) => ({ ...note }));
     recordedNotes = [];
     pendingRecordedNotes = new Map();
+    countInMode = 'midi';
     isCountingIn = true;
     const token = ++countInToken;
 
@@ -307,6 +358,7 @@
     try {
       playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        recordingStartTick,
       );
       if (token !== countInToken) {
         stopScheduledPlayback();
@@ -319,6 +371,59 @@
     } catch (error) {
       cancelCountIn();
       errorMessage = error instanceof Error ? error.message : 'Recording could not start.';
+    }
+  }
+
+  async function recordAudio() {
+    if (
+      state !== 'ready' ||
+      audioInputState !== 'ready' ||
+      transportActive
+    ) return;
+    if (audioTake && !window.confirm('Replace the current audio take with a new recording?')) return;
+
+    errorMessage = '';
+    recordingStartTick = playbackStartTick;
+    playheadTick = recordingStartTick;
+    selectedIds = [];
+    countInMode = 'audio';
+    isCountingIn = true;
+    const token = ++countInToken;
+
+    for (const value of [3, 2, 1]) {
+      countdownValue = value;
+      await waitForCountInBeat();
+      if (token !== countInToken) return;
+    }
+
+    let captureStarted = false;
+    try {
+      audioCapture.start();
+      captureStarted = true;
+      playbackStartTime = await schedulePlayback(
+        buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        recordingStartTick,
+        false,
+      );
+      if (token !== countInToken) {
+        stopScheduledPlayback();
+        await audioCapture.stop();
+        return;
+      }
+      isCountingIn = false;
+      isAudioRecording = true;
+      playheadTick = recordingStartTick;
+      animationFrame = requestAnimationFrame(updatePlayhead);
+    } catch (error) {
+      if (captureStarted) {
+        try {
+          await audioCapture.stop();
+        } catch {
+          // Preserve the original start/scheduling error.
+        }
+      }
+      cancelCountIn();
+      errorMessage = error instanceof Error ? error.message : 'Audio recording could not start.';
     }
   }
 
@@ -406,6 +511,28 @@
     playheadTick = playbackStartTick;
   }
 
+  async function finishAudioRecording() {
+    if (!isAudioRecording) return;
+    isAudioRecording = false;
+    if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    animationFrame = null;
+    stopScheduledPlayback();
+    playheadTick = playbackStartTick;
+
+    try {
+      const captured = await audioCapture.stop();
+      const buffer = await synth.decodeAudio(captured.blob);
+      audioTake = {
+        blob: captured.blob,
+        buffer,
+        startTick: recordingStartTick,
+        durationSeconds: buffer.duration,
+      };
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : 'The audio take could not be completed.';
+    }
+  }
+
   function stopTransport() {
     if (isCountingIn) {
       cancelCountIn();
@@ -416,11 +543,24 @@
       finishRecording();
       return;
     }
+    if (isAudioRecording) {
+      void finishAudioRecording();
+      return;
+    }
     stopPlayback();
   }
 
   function stopBeforeEdit() {
     if (transportActive) stopTransport();
+  }
+
+  function clearAudioTake() {
+    if (
+      controlsLocked ||
+      !audioTake ||
+      !window.confirm('Clear the recorded audio take? This test build does not save audio files.')
+    ) return;
+    audioTake = null;
   }
 
   function audition(pitch: number) {
@@ -514,12 +654,32 @@
     });
   }
 
-  async function schedulePlayback(events: readonly PlaybackEvent[]) {
+  async function schedulePlayback(
+    events: readonly PlaybackEvent[],
+    timelineStartTick: number,
+    includeAudioTake = true,
+  ) {
     const outputEvents = midiOutputEvents(events);
     midi.assertOutputsAvailable(outputEvents.map((event) => event.output));
     const startTime = await synth.scheduleSequence(events);
     try {
       midi.scheduleOutputSequence(outputEvents);
+      if (includeAudioTake && audioTake) {
+        const window = audioPlaybackWindow(
+          audioTake.startTick,
+          audioTake.durationSeconds,
+          timelineStartTick,
+          DEFAULT_BPM,
+        );
+        if (window) {
+          synth.scheduleAudio(
+            audioTake.buffer,
+            startTime,
+            window.delaySeconds,
+            window.offsetSeconds,
+          );
+        }
+      }
       return startTime;
     } catch (error) {
       synth.stopSequence();
@@ -618,6 +778,7 @@
     cancelCountIn();
     if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     midi.disconnect();
+    audioCapture.disconnect();
     synth.stopAll();
   });
 </script>
@@ -725,7 +886,7 @@
 
     {#if errorMessage}
       <div class="error-panel" role="alert">
-        <strong>We couldn’t start the instrument.</strong>
+        <strong>Something needs attention.</strong>
         <span>{errorMessage}</span>
       </div>
     {/if}
@@ -782,7 +943,7 @@
         <button
           class="play-button"
           onclick={play}
-          disabled={state !== 'ready' || allNotes.length === 0 || controlsLocked}
+          disabled={state !== 'ready' || (allNotes.length === 0 && !audioTake) || controlsLocked}
         >
           <span aria-hidden="true">▶</span> Play
         </button>
@@ -792,6 +953,14 @@
           disabled={state !== 'ready' || midiStatus.state !== 'connected' || controlsLocked}
         >
           <span aria-hidden="true">●</span> Record
+        </button>
+        <button
+          class="audio-record-button"
+          onclick={recordAudio}
+          disabled={state !== 'ready' || audioInputState !== 'ready' || controlsLocked}
+          title="Record the connected audio input from the selected start measure"
+        >
+          <span aria-hidden="true">●</span> Audio
         </button>
         <button onclick={stopTransport} disabled={!transportActive}>
           <span aria-hidden="true">■</span> Stop
@@ -812,16 +981,65 @@
 
     </div>
 
+    <div class="audio-track-bar" class:has-take={audioTake !== null}>
+      <div class="audio-track-title">
+        <span class="audio-track-dot" aria-hidden="true"></span>
+        <strong>Audio</strong>
+      </div>
+      <div
+        class="audio-input-status"
+        class:ready={audioInputState === 'ready'}
+        class:error={audioInputState === 'error'}
+        title={audioInputMessage}
+      >
+        {#if audioInputState === 'idle' || audioInputState === 'error'}
+          <button
+            class="connection-button"
+            onclick={() => connectAudioInput()}
+            disabled={transportActive}
+          >Connect input</button>
+        {:else if audioInputState === 'connecting'}
+          <span>Connecting…</span>
+        {:else if audioInputs.length > 1}
+          <label>
+            <span class="visually-hidden">Audio input</span>
+            <select
+              value={selectedAudioInputId}
+              onchange={chooseAudioInput}
+              disabled={transportActive}
+            >
+              {#each audioInputs as input}
+                <option value={input.id}>{input.name}</option>
+              {/each}
+            </select>
+          </label>
+        {:else}
+          <span>{audioInputs[0]?.name ?? 'Input ready'}</span>
+        {/if}
+      </div>
+      <div class="audio-take-summary">
+        {#if audioTake}
+          <span class="audio-take-block">
+            Take · measure {Math.floor(audioTake.startTick / BAR_TICKS) + 1}
+            · {audioTake.durationSeconds.toFixed(1)}s
+          </span>
+          <button onclick={clearAudioTake} disabled={controlsLocked}>Clear</button>
+        {:else}
+          <span>No take · audio is temporary in this test build</span>
+        {/if}
+      </div>
+    </div>
+
     <div class="roll-stage">
       {#if isCountingIn}
         <div class="recording-overlay count-in" role="status" aria-live="assertive">
           <strong>{countdownValue}</strong>
-          <span>Recording starts…</span>
+          <span>{countInMode === 'audio' ? 'Audio recording starts…' : 'Recording starts…'}</span>
         </div>
-      {:else if isRecording}
+      {:else if isRecording || isAudioRecording}
         <div class="recording-overlay recording-now" role="status">
           <span class="recording-dot"></span>
-          <strong>Recording</strong>
+          <strong>{isAudioRecording ? 'Recording audio' : 'Recording MIDI'}</strong>
         </div>
       {/if}
 
@@ -834,9 +1052,9 @@
         {duplicateRequest}
         {lastPlacedTick}
         {playbackStartBar}
-        isPlaying={isPlaying || isRecording}
+        isPlaying={isPlaying || isRecording || isAudioRecording}
         {playheadTick}
-        disabled={isCountingIn || isRecording}
+        disabled={isCountingIn || isRecording || isAudioRecording}
         onNotesChange={previewNotes}
         onCommit={commitNotes}
         onSelect={selectNotes}
@@ -853,7 +1071,7 @@
     <footer>
       <span>{allNotes.length} {allNotes.length === 1 ? 'note' : 'notes'} · {activeNotes.length} in {activePart.name}</span>
       <span>{isHarmonyActive ? `Harmony lens · measure ${harmonyBarIndex + 1}` : 'Sixteenth-note grid'}</span>
-      <span>{isRecording ? 'Recording MIDI' : isCountingIn ? 'Get ready…' : isDuplicating ? 'Duplicate: move, then click · Esc to cancel' : isHarmonyActive ? 'Green fits · gold adds tension · red clashes' : selectedIds.length > 1 ? `${selectedIds.length} notes selected` : selectedIds.length === 1 ? 'Note selected' : 'Ready for a note'}</span>
+      <span>{isAudioRecording ? 'Recording audio input' : isRecording ? 'Recording MIDI' : isCountingIn ? 'Get ready…' : isDuplicating ? 'Duplicate: move, then click · Esc to cancel' : isHarmonyActive ? 'Green fits · gold adds tension · red clashes' : selectedIds.length > 1 ? `${selectedIds.length} notes selected` : selectedIds.length === 1 ? 'Note selected' : 'Ready for a note'}</span>
     </footer>
   </section>
 </main>
