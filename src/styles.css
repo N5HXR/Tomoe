@@ -465,7 +465,7 @@ h1 {
 
 .audio-track-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   min-height: 38px;
   margin-bottom: 8px;
@@ -488,6 +488,7 @@ h1 {
   color: #bfd0ca;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  padding-top: 7px;
 }
 
 .audio-track-dot {
@@ -501,6 +502,7 @@ h1 {
   display: flex;
   align-items: center;
   min-width: 0;
+  padding-top: 1px;
 }
 
 .audio-input-status.ready {
@@ -530,6 +532,33 @@ h1 {
   justify-content: flex-end;
   gap: 8px;
   min-width: 0;
+}
+
+.audio-layer-list {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.audio-layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.audio-layer-name {
+  width: 92px;
+  min-height: 27px;
+  padding: 0 7px;
+  border: 1px solid #46534e;
+  border-radius: 6px;
+  color: #c8d5d0;
+  background: #202824;
+  font: inherit;
+  font-weight: 700;
 }
 
 .audio-take-block {

@@ -16,9 +16,9 @@
   export let parts: Part[];
   export let activePartId: string;
   export let useMidiVelocity: boolean;
-  export let audioTake: ProjectAudioAsset | null = null;
+  export let audioTakes: ProjectAudioAsset[] = [];
   export let disabled = false;
-  export let onLoad: (project: TomoeProject, audioBlob: Blob | null) => void | Promise<void>;
+  export let onLoad: (project: TomoeProject, audioBlobs: Map<string, Blob>) => void | Promise<void>;
 
   type ProjectPickerOptions = {
     types: Array<{
@@ -94,16 +94,7 @@
       parts,
       activePartId,
       useMidiVelocity,
-      audioTake: audioTake
-        ? {
-            assetId: audioTake.assetId,
-            startTick: audioTake.startTick,
-            durationSeconds: audioTake.durationSeconds,
-            gainDb: audioTake.gainDb,
-            muted: audioTake.muted,
-            mimeType: audioTake.mimeType,
-          }
-        : null,
+      audioTakes: audioTakes.map(({ blob: _blob, ...take }) => take),
       createdAt,
     };
   }
@@ -129,14 +120,14 @@
       const document = createProjectDocument(
         content(name, createdAtFor(name, existing)),
       );
-      if (audioTake) {
+      if (audioTakes.length > 0) {
         try {
           await navigator.storage?.persist?.();
         } catch {
           // IndexedDB remains available as best-effort storage if persistence is denied.
         }
       }
-      await store.save(document, audioTake?.blob ?? null, true);
+      await store.save(document, audioBlobMap(), true);
       adoptMetadata(document);
       selectedBrowserProject = document.metadata.name;
       refreshBrowserProjects();
@@ -153,7 +144,7 @@
       const loaded = await store.load(selectedBrowserProject);
       if (!loaded) throw new Error('That browser save could not be found.');
       if (!confirmOpen(loaded.project.metadata.name)) return;
-      await applyLoadedProject(loaded.project, loaded.audioBlob);
+      await applyLoadedProject(loaded.project, loaded.audioBlobs);
       currentFileHandle = null;
       currentFileProjectName = null;
       report(`Opened “${loaded.project.metadata.name}” from this browser.`);
@@ -170,7 +161,7 @@
       const document = createProjectDocument(
         content(name, createdAtFor(name)),
       );
-      const bundle = await createProjectBundle(document, audioTake?.blob ?? null);
+      const bundle = await createProjectBundle(document, audioBlobMap());
       const pickerWindow = window as ProjectPickerWindow;
 
       if (pickerWindow.showSaveFilePicker) {
@@ -240,7 +231,7 @@
     try {
       const loaded = await loadProjectFile(file);
       if (!confirmOpen(loaded.project.metadata.name)) return;
-      await applyLoadedProject(loaded.project, loaded.audioBlob);
+      await applyLoadedProject(loaded.project, loaded.audioBlobs);
       currentFileHandle = null;
       currentFileProjectName = null;
       report(`Opened “${loaded.project.metadata.name}” from ${file.name}.`);
@@ -250,14 +241,18 @@
   }
 
   function confirmOpen(name: string) {
-    return (parts.every((part) => part.notes.length === 0) && !audioTake) ||
+    return (parts.every((part) => part.notes.length === 0) && audioTakes.length === 0) ||
       window.confirm(`Open “${name}” and replace the current piano roll?`);
   }
 
-  async function applyLoadedProject(document: TomoeProject, audioBlob: Blob | null) {
+  async function applyLoadedProject(document: TomoeProject, audioBlobs: Map<string, Blob>) {
     adoptMetadata(document);
     selectedBrowserProject = document.metadata.name;
-    await onLoad(document, audioBlob);
+    await onLoad(document, audioBlobs);
+  }
+
+  function audioBlobMap() {
+    return new Map(audioTakes.map((take) => [take.assetId, take.blob]));
   }
 
   function adoptMetadata(document: TomoeProject) {

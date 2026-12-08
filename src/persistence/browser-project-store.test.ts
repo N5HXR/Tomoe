@@ -14,20 +14,20 @@ const project = (name: string, timestamp: string) =>
 describe('BrowserProjectStore', () => {
   it('prevents duplicate names unless replacement is explicit', async () => {
     const store = new BrowserProjectStore(new MemoryStorage(), new MemoryAudioStore());
-    await store.save(project('Evening song', '2026-12-01T00:00:00Z'), null);
+    await store.save(project('Evening song', '2026-12-01T00:00:00Z'), new Map());
     await expect(
-      store.save(project('EVENING SONG', '2026-12-02T00:00:00Z'), null),
+      store.save(project('EVENING SONG', '2026-12-02T00:00:00Z'), new Map()),
     ).rejects.toThrow('already exists');
 
-    await store.save(project('EVENING SONG', '2026-12-02T00:00:00Z'), null, true);
+    await store.save(project('EVENING SONG', '2026-12-02T00:00:00Z'), new Map(), true);
     expect(store.list()).toHaveLength(1);
     expect(store.get('evening song')?.metadata.name).toBe('EVENING SONG');
   });
 
   it('lists the most recently updated project first', async () => {
     const store = new BrowserProjectStore(new MemoryStorage(), new MemoryAudioStore());
-    await store.save(project('Older', '2026-12-01T00:00:00Z'), null);
-    await store.save(project('Newer', '2026-12-03T00:00:00Z'), null);
+    await store.save(project('Older', '2026-12-01T00:00:00Z'), new Map());
+    await store.save(project('Newer', '2026-12-03T00:00:00Z'), new Map());
     expect(store.list().map((item) => item.metadata.name)).toEqual(['Newer', 'Older']);
   });
 
@@ -39,21 +39,22 @@ describe('BrowserProjectStore', () => {
       parts: createInitialParts(),
       activePartId: 'part-piano',
       useMidiVelocity: true,
-      audioTake: {
+      audioTakes: [{
         assetId: 'take-1',
+        name: 'Vocal',
         startTick: 0,
         durationSeconds: 3,
         gainDb: 15,
         muted: false,
         mimeType: 'audio/webm',
-      },
+      }],
     });
     const blob = new Blob(['audio'], { type: 'audio/webm' });
 
-    await store.save(document, blob);
+    await store.save(document, new Map([['take-1', blob]]));
     const loaded = await store.load('sung idea');
-    expect(loaded?.project.audio.take?.gainDb).toBe(15);
-    expect(await loaded?.audioBlob?.text()).toBe('audio');
+    expect(loaded?.project.audio.takes[0]?.gainDb).toBe(15);
+    expect(await loaded?.audioBlobs.get('take-1')?.text()).toBe('audio');
   });
 });
 

@@ -61,6 +61,7 @@
 
   interface AudioTake {
     assetId: string;
+    name: string;
     blob: Blob;
     buffer: AudioBuffer | null;
     startTick: number;
@@ -70,6 +71,8 @@
     mimeType: string;
     peaks: number[];
   }
+
+  const MAX_AUDIO_TAKES = 4;
 
   let parts: Part[] = createInitialParts();
   let activePartId = parts[0].id;
@@ -112,7 +115,7 @@
   let selectedAudioInputId = '';
   let audioInputState: 'idle' | 'connecting' | 'ready' | 'error' = 'idle';
   let audioInputMessage = 'Audio input not connected';
-  let audioTake: AudioTake | null = null;
+  let audioTakes: AudioTake[] = [];
 
   $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
@@ -123,9 +126,13 @@
   $: lastPlacedTick = findLastPlacedTick(allNotes);
   $: backgroundParts = parts.filter((part) => part.visible && part.id !== activePartId);
   $: noteEndTick = playbackEndTick(allNotes);
-  $: takeEndTick = audioTake
-    ? audioEndTick(audioTake.startTick, audioTake.durationSeconds, DEFAULT_BPM)
-    : 0;
+  $: takeEndTick = audioTakes.reduce(
+    (latest, take) => Math.max(
+      latest,
+      audioEndTick(take.startTick, take.durationSeconds, DEFAULT_BPM),
+    ),
+    0,
+  );
   $: songEndTick = Math.max(noteEndTick, takeEndTick);
   $: songBars = songEndTick === 0 ? 0 : Math.ceil(songEndTick / BAR_TICKS);
   $: playbackStartTick = playbackStartBar * BAR_TICKS;
@@ -173,9 +180,9 @@
 
     try {
       await synth.start(parts, activePartId);
-      if (audioTake && !audioTake.buffer) {
-        audioTake = await decodeAudioTake(audioTake, audioTake.blob);
-      }
+      audioTakes = await Promise.all(audioTakes.map((take) =>
+        take.buffer ? take : decodeAudioTake(take, take.blob)
+      ));
       state = 'ready';
     } catch (error) {
       console.error(error);
@@ -257,27 +264,27 @@
     );
   }
 
-  async function loadProject(project: TomoeProject, audioBlob: Blob | null) {
+  async function loadProject(project: TomoeProject, audioBlobs: Map<string, Blob>) {
     if (transportActive) stopTransport();
     parts = cloneParts(project.parts);
     activePartId = project.workspace.activePartId;
     selectedIds = [];
     history.clear();
     placedNoteIds = [];
-    audioTake = project.audio.take && audioBlob
-      ? {
-          ...project.audio.take,
-          blob: audioBlob,
-          buffer: null,
-          peaks: [],
-        }
-      : null;
+    audioTakes = project.audio.takes.map((take) => ({
+      ...take,
+      blob: audioBlobs.get(take.assetId)!,
+      buffer: null,
+      peaks: [],
+    }));
     playbackStartBar = 0;
     playheadTick = 0;
     useMidiVelocity = project.settings.useMidiVelocity;
     if (state === 'ready') {
       synth.configureParts(parts, activePartId);
-      if (audioTake) audioTake = await decodeAudioTake(audioTake, audioTake.blob);
+      audioTakes = await Promise.all(audioTakes.map((take) =>
+        decodeAudioTake(take, take.blob)
+      ));
     }
   }
 
@@ -300,18 +307,10 @@
     };
   }
 
-  function projectAudioAsset(take: AudioTake | null): ProjectAudioAsset | null {
-    if (!take) return null;
-    const {
-      assetId,
-      startTick,
-      durationSeconds,
-      gainDb,
-      muted,
-      mimeType,
-      blob,
-    } = take;
-    return { assetId, startTick, durationSeconds, gainDb, muted, mimeType, blob };
+  function projectAudioAssets(takes: readonly AudioTake[]): ProjectAudioAsset[] {
+    return takes.map(({
+      assetId, name, startTick, durationSeconds, gainDb, muted, mimeType, blob,
+    }) => ({ assetId, name, startTick, durationSeconds, gainDb, muted, mimeType, blob }));
   }
 
   function formatPosition(tick: number) {
@@ -343,7 +342,7 @@
   }
 
   async function play() {
-    if (state !== 'ready' || transportActive || (allNotes.length === 0 && !audioTake)) return;
+    if (state !== 'ready' || transportActive || (allNotes.length === 0 && audioTakes.length === 0)) return;
     errorMessage = '';
 
     try {
@@ -440,7 +439,10 @@
       audioInputState !== 'ready' ||
       transportActive
     ) return;
-    if (audioTake && !window.confirm('Replace the current audio take with a new recording?')) return;
+    if (audioTakes.length >= MAX_AUDIO_TAKES) {
+      errorMessage = `Tomoe can hold up to ${MAX_AUDIO_TAKES} audio layers. Clear one before recording.`;
+      return;
+    }
 
     errorMessage = '';
     recordingStartTick = playbackStartTick;
@@ -463,7 +465,7 @@
       playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
         recordingStartTick,
-        false,
+        true,
       );
       if (token !== countInToken) {
         stopScheduledPlayback();
@@ -583,18 +585,20 @@
       const captured = await audioCapture.stop();
       const manifest: ProjectAudioTake = {
         assetId: crypto.randomUUID(),
+        name: `Audio ${audioTakes.length + 1}`,
         startTick: recordingStartTick,
         durationSeconds: 1,
         gainDb: 0,
         muted: false,
         mimeType: captured.mimeType,
       };
-      audioTake = await decodeAudioTake({
+      const take = await decodeAudioTake({
         ...manifest,
         blob: captured.blob,
         buffer: null,
         peaks: [],
       }, captured.blob);
+      audioTakes = [...audioTakes, take];
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'The audio take could not be completed.';
     }
@@ -621,26 +625,38 @@
     if (transportActive) stopTransport();
   }
 
-  function clearAudioTake() {
+  function clearAudioTake(assetId: string) {
     if (
       controlsLocked ||
-      !audioTake ||
-      !window.confirm('Clear the recorded audio take?')
+      !audioTakes.some((take) => take.assetId === assetId) ||
+      !window.confirm('Delete this audio layer?')
     ) return;
-    audioTake = null;
+    audioTakes = audioTakes.filter((take) => take.assetId !== assetId);
   }
 
-  function adjustAudioGain(deltaDb: number) {
-    if (!audioTake || controlsLocked) return;
-    audioTake = {
-      ...audioTake,
-      gainDb: Math.min(24, Math.max(-24, audioTake.gainDb + deltaDb)),
-    };
+  function adjustAudioGain(assetId: string, deltaDb: number) {
+    if (controlsLocked) return;
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, gainDb: Math.min(24, Math.max(-24, take.gainDb + deltaDb)) }
+      : take
+    );
   }
 
-  function toggleAudioMute() {
-    if (!audioTake || controlsLocked) return;
-    audioTake = { ...audioTake, muted: !audioTake.muted };
+  function toggleAudioMute(assetId: string) {
+    if (controlsLocked) return;
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, muted: !take.muted }
+      : take
+    );
+  }
+
+  function renameAudioTake(assetId: string, event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const name = input.value.trim().slice(0, 40);
+    audioTakes = audioTakes.map((take) => take.assetId === assetId
+      ? { ...take, name: name || take.name }
+      : take
+    );
   }
 
   function formatGain(decibels: number) {
@@ -748,22 +764,24 @@
     const startTime = await synth.scheduleSequence(events);
     try {
       midi.scheduleOutputSequence(outputEvents);
-      if (includeAudioTake && audioTake) {
-        if (!audioTake.buffer) throw new Error('Start audio to prepare the saved audio take.');
-        const window = audioPlaybackWindow(
-          audioTake.startTick,
-          audioTake.durationSeconds,
-          timelineStartTick,
-          DEFAULT_BPM,
-        );
-        if (window) {
-          synth.scheduleAudio(
-            audioTake.buffer,
-            startTime,
-            window.delaySeconds,
-            window.offsetSeconds,
-            audioTake.muted ? 0 : dbToGain(audioTake.gainDb),
+      if (includeAudioTake) {
+        for (const take of audioTakes) {
+          if (!take.buffer) throw new Error('Start audio to prepare the saved audio layers.');
+          const window = audioPlaybackWindow(
+            take.startTick,
+            take.durationSeconds,
+            timelineStartTick,
+            DEFAULT_BPM,
           );
+          if (window) {
+            synth.scheduleAudio(
+              take.buffer,
+              startTime,
+              window.delaySeconds,
+              window.offsetSeconds,
+              take.muted ? 0 : dbToGain(take.gainDb),
+            );
+          }
         }
       }
       return startTime;
@@ -891,7 +909,7 @@
           {parts}
           {activePartId}
           {useMidiVelocity}
-          audioTake={projectAudioAsset(audioTake)}
+          audioTakes={projectAudioAssets(audioTakes)}
           disabled={controlsLocked}
           onLoad={loadProject}
         />
@@ -1030,7 +1048,7 @@
         <button
           class="play-button"
           onclick={play}
-          disabled={state !== 'ready' || (allNotes.length === 0 && !audioTake) || controlsLocked}
+          disabled={state !== 'ready' || (allNotes.length === 0 && audioTakes.length === 0) || controlsLocked}
         >
           <span aria-hidden="true">▶</span> Play
         </button>
@@ -1044,8 +1062,10 @@
         <button
           class="audio-record-button"
           onclick={recordAudio}
-          disabled={state !== 'ready' || audioInputState !== 'ready' || controlsLocked}
-          title="Record the connected audio input from the selected start measure"
+          disabled={state !== 'ready' || audioInputState !== 'ready' || controlsLocked || audioTakes.length >= MAX_AUDIO_TAKES}
+          title={audioTakes.length >= MAX_AUDIO_TAKES
+            ? 'Delete an audio layer before recording another'
+            : 'Record a new audio layer from the selected start measure'}
         >
           <span aria-hidden="true">●</span> Audio
         </button>
@@ -1068,7 +1088,7 @@
 
     </div>
 
-    <div class="audio-track-bar" class:has-take={audioTake !== null}>
+    <div class="audio-track-bar" class:has-take={audioTakes.length > 0}>
       <div class="audio-track-title">
         <span class="audio-track-dot" aria-hidden="true"></span>
         <strong>Audio</strong>
@@ -1105,42 +1125,55 @@
         {/if}
       </div>
       <div class="audio-take-summary">
-        {#if audioTake}
-          <div class="audio-take-block" class:muted={audioTake.muted}>
-            <div class="audio-waveform" aria-hidden="true">
-              {#each audioTake.peaks as peak}
-                <span style={`height: ${Math.max(4, peak * 100)}%`}></span>
-              {/each}
-            </div>
-            <span>
-              Take · measure {Math.floor(audioTake.startTick / BAR_TICKS) + 1}
-              · {audioTake.durationSeconds.toFixed(1)}s
-            </span>
+        {#if audioTakes.length > 0}
+          <div class="audio-layer-list">
+            {#each audioTakes as take (take.assetId)}
+              <div class="audio-layer-row">
+                <input
+                  class="audio-layer-name"
+                  value={take.name}
+                  maxlength="40"
+                  aria-label="Audio layer name"
+                  onblur={(event) => renameAudioTake(take.assetId, event)}
+                  onkeydown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
+                  disabled={controlsLocked}
+                />
+                <div class="audio-take-block" class:muted={take.muted}>
+                  <div class="audio-waveform" aria-hidden="true">
+                    {#each take.peaks as peak}
+                      <span style={`height: ${Math.max(4, peak * 100)}%`}></span>
+                    {/each}
+                  </div>
+                  <span>
+                    measure {Math.floor(take.startTick / BAR_TICKS) + 1}
+                    · {take.durationSeconds.toFixed(1)}s
+                  </span>
+                </div>
+                <div class="audio-take-controls" aria-label={`${take.name} controls`}>
+                  <button
+                    class:active={take.muted}
+                    aria-pressed={take.muted}
+                    onclick={() => toggleAudioMute(take.assetId)}
+                    disabled={controlsLocked}
+                  >{take.muted ? 'Muted' : 'Mute'}</button>
+                  <button
+                    onclick={() => adjustAudioGain(take.assetId, -3)}
+                    disabled={controlsLocked || take.gainDb <= -24}
+                    aria-label={`Decrease ${take.name} level by 3 decibels`}
+                  >−</button>
+                  <output aria-label={`${take.name} playback level`}>{formatGain(take.gainDb)}</output>
+                  <button
+                    onclick={() => adjustAudioGain(take.assetId, 3)}
+                    disabled={controlsLocked || take.gainDb >= 24}
+                    aria-label={`Increase ${take.name} level by 3 decibels`}
+                  >+</button>
+                </div>
+                <button onclick={() => clearAudioTake(take.assetId)} disabled={controlsLocked}>Delete</button>
+              </div>
+            {/each}
           </div>
-          <div class="audio-take-controls" aria-label="Audio take controls">
-            <button
-              class:active={audioTake.muted}
-              aria-pressed={audioTake.muted}
-              onclick={toggleAudioMute}
-              disabled={controlsLocked}
-            >{audioTake.muted ? 'Muted' : 'Mute'}</button>
-            <button
-              onclick={() => adjustAudioGain(-3)}
-              disabled={controlsLocked || audioTake.gainDb <= -24}
-              aria-label="Decrease audio level by 3 decibels"
-              title="Decrease audio level"
-            >−</button>
-            <output aria-label="Audio playback level">{formatGain(audioTake.gainDb)}</output>
-            <button
-              onclick={() => adjustAudioGain(3)}
-              disabled={controlsLocked || audioTake.gainDb >= 24}
-              aria-label="Increase audio level by 3 decibels"
-              title="Increase audio level"
-            >+</button>
-          </div>
-          <button onclick={clearAudioTake} disabled={controlsLocked}>Clear</button>
         {:else}
-          <span>No audio take · connect an input to record</span>
+          <span>No audio layers · connect an input to record</span>
         {/if}
       </div>
     </div>

@@ -15,27 +15,26 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 export interface LoadedProjectAsset {
   project: TomoeProject;
-  audioBlob: Blob | null;
+  audioBlobs: Map<string, Blob>;
 }
 
-function audioPath(project: TomoeProject): string | null {
-  const take = project.audio.take;
-  if (!take) return null;
+function audioPath(take: TomoeProject['audio']['takes'][number]): string {
   const extension = take.mimeType.includes('webm') ? 'webm' : 'audio';
   return `audio/${take.assetId}.${extension}`;
 }
 
 export async function createProjectBundle(
   project: TomoeProject,
-  audioBlob: Blob | null,
+  audioBlobs: ReadonlyMap<string, Blob>,
 ): Promise<Blob> {
   const files: Record<string, Uint8Array> = {
     [MANIFEST_PATH]: strToU8(serializeProject(project)),
   };
-  const path = audioPath(project);
-  if (path) {
+  for (const take of project.audio.takes) {
+    const path = audioPath(take);
+    const audioBlob = audioBlobs.get(take.assetId);
     if (!audioBlob || audioBlob.size === 0) {
-      throw new Error('The project audio take is missing its recording.');
+      throw new Error(`The audio layer “${take.name}” is missing its recording.`);
     }
     files[path] = new Uint8Array(await audioBlob.arrayBuffer());
   }
@@ -47,10 +46,10 @@ export async function loadProjectFile(file: File): Promise<LoadedProjectAsset> {
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
   if (!isZip) {
     const project = parseProject(strFromU8(bytes));
-    if (project.audio.take) {
-      throw new Error('This audio project is missing its bundled recording.');
+    if (project.audio.takes.length > 0) {
+      throw new Error('This audio project is missing its bundled recordings.');
     }
-    return { project, audioBlob: null };
+    return { project, audioBlobs: new Map() };
   }
 
   let files: ReturnType<typeof unzipSync>;
@@ -62,12 +61,13 @@ export async function loadProjectFile(file: File): Promise<LoadedProjectAsset> {
   const manifest = files[MANIFEST_PATH];
   if (!manifest) throw new Error('The Tomoe project bundle has no project.json manifest.');
   const project = parseProject(strFromU8(manifest));
-  const path = audioPath(project);
-  if (!path) return { project, audioBlob: null };
-  const audio = files[path];
-  if (!audio?.length) throw new Error('The Tomoe project bundle has no recorded audio take.');
-  return {
-    project,
-    audioBlob: new Blob([arrayBuffer(audio)], { type: project.audio.take?.mimeType }),
-  };
+  const audioBlobs = new Map<string, Blob>();
+  for (const take of project.audio.takes) {
+    const audio = files[audioPath(take)];
+    if (!audio?.length) {
+      throw new Error(`The Tomoe project bundle has no recording for “${take.name}”.`);
+    }
+    audioBlobs.set(take.assetId, new Blob([arrayBuffer(audio)], { type: take.mimeType }));
+  }
+  return { project, audioBlobs };
 }

@@ -83,32 +83,39 @@ export class BrowserProjectStore {
     return text ? parseProject(text) : null;
   }
 
-  async load(name: string): Promise<{ project: TomoeProject; audioBlob: Blob | null } | null> {
+  async load(name: string): Promise<{ project: TomoeProject; audioBlobs: Map<string, Blob> } | null> {
     const project = this.get(name);
     if (!project) return null;
-    const take = project.audio.take;
-    const audioBlob = take
-      ? await this.audioStorage.get(project.metadata.name, take.assetId)
-      : null;
-    if (take && !audioBlob) throw new Error('That browser save is missing its audio recording.');
-    return { project, audioBlob };
+    const audioBlobs = new Map<string, Blob>();
+    for (const take of project.audio.takes) {
+      const blob = await this.audioStorage.get(project.metadata.name, take.assetId);
+      if (!blob) throw new Error(`That browser save is missing “${take.name}”.`);
+      audioBlobs.set(take.assetId, blob);
+    }
+    return { project, audioBlobs };
   }
 
-  async save(document: TomoeProject, audioBlob: Blob | null, replace = false): Promise<void> {
+  async save(
+    document: TomoeProject,
+    audioBlobs: ReadonlyMap<string, Blob>,
+    replace = false,
+  ): Promise<void> {
     const key = projectKey(document.metadata.name);
     const existing = this.get(document.metadata.name);
     if (!replace && existing) {
       throw new Error(`A browser save named “${document.metadata.name}” already exists.`);
     }
-    const take = document.audio.take;
-    if (take && !audioBlob) throw new Error('The project audio take is missing its recording.');
-    if (take && audioBlob) {
-      await this.audioStorage.put(document.metadata.name, take.assetId, audioBlob);
+    for (const take of document.audio.takes) {
+      const blob = audioBlobs.get(take.assetId);
+      if (!blob) throw new Error(`The audio layer “${take.name}” is missing its recording.`);
+      await this.audioStorage.put(document.metadata.name, take.assetId, blob);
     }
     this.storage.setItem(key, serializeProject(document));
-    const previousTake = existing?.audio.take;
-    if (previousTake && previousTake.assetId !== take?.assetId) {
-      await this.audioStorage.delete(existing.metadata.name, previousTake.assetId);
+    const currentIds = new Set(document.audio.takes.map((take) => take.assetId));
+    for (const previousTake of existing?.audio.takes ?? []) {
+      if (!currentIds.has(previousTake.assetId)) {
+        await this.audioStorage.delete(existing!.metadata.name, previousTake.assetId);
+      }
     }
   }
 
