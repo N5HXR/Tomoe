@@ -2,6 +2,8 @@
 
 Tomoe is a deliberately simple browser-first musical notebook. Development is following the adaptive milestones in `PROJECT_PLAN.md`.
 
+Try the hosted version at **[n5hxr.github.io/Tomoe](https://n5hxr.github.io/Tomoe/)**.
+
 ## Current milestone
 
 The playable piano-roll MVP, MPK Mini live audition, MIDI recording, and project persistence are complete and accepted. The current M8 build adds concurrent colored instrument parts on one shared piano roll, with independent visibility, playback channels, active-part editing, and version-3 project persistence.
