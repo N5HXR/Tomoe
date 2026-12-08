@@ -81,6 +81,11 @@
     hasDragged: boolean;
   }
 
+  interface KeyPagePanState {
+    pointerId: number;
+    clientY: number;
+  }
+
   interface DuplicateState {
     beforeNotes: Note[];
     sourceIds: string[];
@@ -99,6 +104,7 @@
   let drag: DragState | null = null;
   let selectionDrag: SelectionDragState | null = null;
   let creationDrag: CreationDragState | null = null;
+  let keyPagePan: KeyPagePanState | null = null;
   let duplicateState: DuplicateState | null = null;
   let handledDuplicateRequest = 0;
   let lastPointerX: number | null = null;
@@ -605,6 +611,32 @@
     );
   }
 
+  function beginKeyPagePan(event: PointerEvent) {
+    if (event.pointerType !== 'touch' || !event.isPrimary) return;
+    event.preventDefault();
+    keyPagePan = {
+      pointerId: event.pointerId,
+      clientY: event.clientY,
+    };
+    keyCanvas.setPointerCapture(event.pointerId);
+  }
+
+  function updateKeyPagePan(event: PointerEvent) {
+    if (!keyPagePan || keyPagePan.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    const verticalDelta = keyPagePan.clientY - event.clientY;
+    keyPagePan.clientY = event.clientY;
+    window.scrollBy(0, verticalDelta);
+  }
+
+  function finishKeyPagePan(event: PointerEvent) {
+    if (!keyPagePan || keyPagePan.pointerId !== event.pointerId) return;
+    if (keyCanvas.hasPointerCapture(event.pointerId)) {
+      keyCanvas.releasePointerCapture(event.pointerId);
+    }
+    keyPagePan = null;
+  }
+
   function selectedByMarquee(selection: SelectionDragState) {
     const bounds = selectionBounds(selection);
     const marqueeIds = notes
@@ -952,7 +984,11 @@
       bind:this={keyCanvas}
       width={KEY_WIDTH}
       {height}
-      aria-label={`Piano keys from ${pitchName(MIN_PITCH)} to ${pitchName(MAX_PITCH)}`}
+      aria-label={`Piano keys from ${pitchName(MIN_PITCH)} to ${pitchName(MAX_PITCH)}; drag vertically to scroll the page on touch screens`}
+      onpointerdown={beginKeyPagePan}
+      onpointermove={updateKeyPagePan}
+      onpointerup={finishKeyPagePan}
+      onpointercancel={finishKeyPagePan}
     ></canvas>
     <canvas
       class="grid"
