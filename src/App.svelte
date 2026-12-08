@@ -300,8 +300,8 @@
     };
   }
 
-  function projectAudioAsset(): ProjectAudioAsset | null {
-    if (!audioTake) return null;
+  function projectAudioAsset(take: AudioTake | null): ProjectAudioAsset | null {
+    if (!take) return null;
     const {
       assetId,
       startTick,
@@ -310,7 +310,7 @@
       muted,
       mimeType,
       blob,
-    } = audioTake;
+    } = take;
     return { assetId, startTick, durationSeconds, gainDb, muted, mimeType, blob };
   }
 
@@ -625,7 +625,7 @@
     if (
       controlsLocked ||
       !audioTake ||
-      !window.confirm('Clear the recorded audio take? This test build does not save audio files.')
+      !window.confirm('Clear the recorded audio take?')
     ) return;
     audioTake = null;
   }
@@ -891,7 +891,7 @@
           {parts}
           {activePartId}
           {useMidiVelocity}
-          audioTake={projectAudioAsset()}
+          audioTake={projectAudioAsset(audioTake)}
           disabled={controlsLocked}
           onLoad={loadProject}
         />
@@ -1140,7 +1140,7 @@
           </div>
           <button onclick={clearAudioTake} disabled={controlsLocked}>Clear</button>
         {:else}
-          <span>No take · audio is temporary in this test build</span>
+          <span>No audio take · connect an input to record</span>
         {/if}
       </div>
     </div>
