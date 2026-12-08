@@ -40,7 +40,11 @@
     finishRecordedNote,
     type PendingRecordedNote,
   } from './recording/midi-recording';
-  import type { TomoeProject } from './persistence/project-file';
+  import type {
+    ProjectAudioAsset,
+    ProjectAudioTake,
+    TomoeProject,
+  } from './persistence/project-file';
   import {
     DEFAULT_BPM,
     buildPlaybackEvents,
@@ -56,12 +60,14 @@
   const audioCapture = new AudioCapture();
 
   interface AudioTake {
+    assetId: string;
     blob: Blob;
-    buffer: AudioBuffer;
+    buffer: AudioBuffer | null;
     startTick: number;
     durationSeconds: number;
     gainDb: number;
     muted: boolean;
+    mimeType: string;
     peaks: number[];
   }
 
@@ -167,6 +173,9 @@
 
     try {
       await synth.start(parts, activePartId);
+      if (audioTake && !audioTake.buffer) {
+        audioTake = await decodeAudioTake(audioTake, audioTake.blob);
+      }
       state = 'ready';
     } catch (error) {
       console.error(error);
@@ -248,18 +257,61 @@
     );
   }
 
-  function loadProject(project: TomoeProject) {
+  async function loadProject(project: TomoeProject, audioBlob: Blob | null) {
     if (transportActive) stopTransport();
     parts = cloneParts(project.parts);
     activePartId = project.workspace.activePartId;
     selectedIds = [];
     history.clear();
     placedNoteIds = [];
-    audioTake = null;
+    audioTake = project.audio.take && audioBlob
+      ? {
+          ...project.audio.take,
+          blob: audioBlob,
+          buffer: null,
+          peaks: [],
+        }
+      : null;
     playbackStartBar = 0;
     playheadTick = 0;
     useMidiVelocity = project.settings.useMidiVelocity;
-    if (state === 'ready') synth.configureParts(parts, activePartId);
+    if (state === 'ready') {
+      synth.configureParts(parts, activePartId);
+      if (audioTake) audioTake = await decodeAudioTake(audioTake, audioTake.blob);
+    }
+  }
+
+  async function decodeAudioTake(
+    take: AudioTake,
+    blob: Blob,
+  ): Promise<AudioTake> {
+    const buffer = await synth.decodeAudio(blob);
+    return {
+      ...take,
+      blob,
+      buffer,
+      durationSeconds: buffer.duration,
+      peaks: waveformPeaks(
+        Array.from(
+          { length: buffer.numberOfChannels },
+          (_, channel) => buffer.getChannelData(channel),
+        ),
+      ),
+    };
+  }
+
+  function projectAudioAsset(): ProjectAudioAsset | null {
+    if (!audioTake) return null;
+    const {
+      assetId,
+      startTick,
+      durationSeconds,
+      gainDb,
+      muted,
+      mimeType,
+      blob,
+    } = audioTake;
+    return { assetId, startTick, durationSeconds, gainDb, muted, mimeType, blob };
   }
 
   function formatPosition(tick: number) {
@@ -529,21 +581,20 @@
 
     try {
       const captured = await audioCapture.stop();
-      const buffer = await synth.decodeAudio(captured.blob);
-      audioTake = {
-        blob: captured.blob,
-        buffer,
+      const manifest: ProjectAudioTake = {
+        assetId: crypto.randomUUID(),
         startTick: recordingStartTick,
-        durationSeconds: buffer.duration,
+        durationSeconds: 1,
         gainDb: 0,
         muted: false,
-        peaks: waveformPeaks(
-          Array.from(
-            { length: buffer.numberOfChannels },
-            (_, channel) => buffer.getChannelData(channel),
-          ),
-        ),
+        mimeType: captured.mimeType,
       };
+      audioTake = await decodeAudioTake({
+        ...manifest,
+        blob: captured.blob,
+        buffer: null,
+        peaks: [],
+      }, captured.blob);
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'The audio take could not be completed.';
     }
@@ -698,6 +749,7 @@
     try {
       midi.scheduleOutputSequence(outputEvents);
       if (includeAudioTake && audioTake) {
+        if (!audioTake.buffer) throw new Error('Start audio to prepare the saved audio take.');
         const window = audioPlaybackWindow(
           audioTake.startTick,
           audioTake.durationSeconds,
@@ -839,6 +891,7 @@
           {parts}
           {activePartId}
           {useMidiVelocity}
+          audioTake={projectAudioAsset()}
           disabled={controlsLocked}
           onLoad={loadProject}
         />
