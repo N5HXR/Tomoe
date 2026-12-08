@@ -29,4 +29,17 @@ describe('finishRecordedNote', () => {
     expect(note?.start).toBe(BAR_TICKS * 8 - GRID_TICKS);
     expect(note?.duration).toBe(BAR_TICKS + GRID_TICKS);
   });
+
+  it('places a focused recording relative to its selected start measure', () => {
+    const recordingStart = BAR_TICKS * 39;
+    const note = finishRecordedNote(pending(0.07), 0.56, 120, recordingStart);
+
+    expect(note).toEqual({
+      id: 'recorded',
+      pitch: 64,
+      velocity: 83,
+      start: recordingStart + GRID_TICKS,
+      duration: GRID_TICKS * 3,
+    });
+  });
 });

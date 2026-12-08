@@ -80,6 +80,7 @@
   let resolveCountInWait: (() => void) | null = null;
   let recordingBaseNotes: Note[] = [];
   let recordedNotes: Note[] = [];
+  let recordingStartTick = 0;
   let pendingRecordedNotes = new Map<number, PendingRecordedNote>();
 
   $: transportActive = isPlaying || isRecording || isCountingIn;
@@ -220,7 +221,7 @@
 
     const elapsedSeconds = Math.max(0, synth.currentTime - playbackStartTime);
     const elapsedTick = secondsToTicks(elapsedSeconds, DEFAULT_BPM);
-    const absoluteTick = isRecording ? elapsedTick : playbackStartTick + elapsedTick;
+    const absoluteTick = (isRecording ? recordingStartTick : playbackStartTick) + elapsedTick;
     if (!isRecording && absoluteTick >= transportEndTick) {
       isPlaying = false;
       playheadTick = playbackStartTick;
@@ -228,7 +229,7 @@
       return;
     }
 
-    playheadTick = Math.min(transportEndTick, absoluteTick);
+    playheadTick = isRecording ? absoluteTick : Math.min(transportEndTick, absoluteTick);
     animationFrame = requestAnimationFrame(updatePlayhead);
   }
 
@@ -288,7 +289,8 @@
     ) return;
 
     errorMessage = '';
-    playheadTick = 0;
+    recordingStartTick = playbackStartTick;
+    playheadTick = recordingStartTick;
     selectedIds = [];
     recordingBaseNotes = activeNotes.map((note) => ({ ...note }));
     recordedNotes = [];
@@ -304,7 +306,7 @@
 
     try {
       playbackStartTime = await schedulePlayback(
-        buildPlaybackEvents(parts, DEFAULT_BPM),
+        buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
       );
       if (token !== countInToken) {
         stopScheduledPlayback();
@@ -312,7 +314,7 @@
       }
       isCountingIn = false;
       isRecording = true;
-      playheadTick = 0;
+      playheadTick = recordingStartTick;
       animationFrame = requestAnimationFrame(updatePlayhead);
     } catch (error) {
       cancelCountIn();
@@ -328,7 +330,12 @@
     const pending = pendingRecordedNotes.get(pitch);
     if (!pending) return;
     pendingRecordedNotes.delete(pitch);
-    const completed = finishRecordedNote(pending, releaseSeconds, DEFAULT_BPM);
+    const completed = finishRecordedNote(
+      pending,
+      releaseSeconds,
+      DEFAULT_BPM,
+      recordingStartTick,
+    );
     if (!completed) return;
     if (findNoteCollision([...recordingBaseNotes, ...recordedNotes], completed)) return;
     recordedNotes = [...recordedNotes, completed];
