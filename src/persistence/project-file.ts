@@ -1,0 +1,328 @@
+import { isInstrumentId, type InstrumentId } from '../lib/instruments';
+import { BAR_TICKS, BEATS_PER_BAR, GRID_TICKS, type Note } from '../model/note';
+import {
+  MAX_PARTS,
+  cloneParts,
+  createInitialParts,
+  fillPartSlots,
+  hasPartNoteOverlaps,
+  type Part,
+} from '../model/part';
+import { DEFAULT_BPM } from '../transport/schedule';
+
+export const TOMOE_PROJECT_FORMAT = 'tomoe-project';
+export const TOMOE_PROJECT_VERSION = 4;
+export const TOMOE_FILE_EXTENSION = '.tomoe.json';
+
+export interface TomoeProject {
+  format: typeof TOMOE_PROJECT_FORMAT;
+  version: typeof TOMOE_PROJECT_VERSION;
+  metadata: { name: string; createdAt: string; updatedAt: string };
+  song: {
+    beatsPerBar: number;
+    bpm: number;
+    grid: '1/16';
+    playbackEnd: 'last-occupied-bar';
+  };
+  parts: Part[];
+  workspace: { activePartId: string };
+  settings: { useMidiVelocity: boolean };
+}
+
+interface LegacyTrack {
+  id: 'melody';
+  name: 'Melody';
+  instrumentId: InstrumentId;
+  notes: Note[];
+}
+
+interface LegacyProject {
+  metadata: TomoeProject['metadata'];
+  track: LegacyTrack;
+  settings: TomoeProject['settings'];
+}
+
+interface Version3Project {
+  metadata: TomoeProject['metadata'];
+  song: TomoeProject['song'];
+  parts: Part[];
+  workspace: TomoeProject['workspace'];
+  settings: TomoeProject['settings'];
+}
+
+export interface ProjectContent {
+  name: string;
+  parts: readonly Part[];
+  activePartId: string;
+  useMidiVelocity: boolean;
+  createdAt?: string;
+}
+
+export function normalizeProjectName(value: string): string {
+  const name = value.trim().replace(/\s+/g, ' ');
+  if (!name) throw new Error('Give this idea a name before saving.');
+  if (name.length > 80) throw new Error('Project names must be 80 characters or fewer.');
+  return name;
+}
+
+export function createProjectDocument(
+  content: ProjectContent,
+  now = new Date(),
+): TomoeProject {
+  const timestamp = now.toISOString();
+  const parts = cloneParts(content.parts);
+  if (!parts.some((part) => part.id === content.activePartId)) {
+    throw new Error('The active instrument is missing from this project.');
+  }
+  return {
+    format: TOMOE_PROJECT_FORMAT,
+    version: TOMOE_PROJECT_VERSION,
+    metadata: {
+      name: normalizeProjectName(content.name),
+      createdAt: content.createdAt ?? timestamp,
+      updatedAt: timestamp,
+    },
+    song: {
+      beatsPerBar: BEATS_PER_BAR,
+      bpm: DEFAULT_BPM,
+      grid: '1/16',
+      playbackEnd: 'last-occupied-bar',
+    },
+    parts,
+    workspace: { activePartId: content.activePartId },
+    settings: { useMidiVelocity: content.useMidiVelocity },
+  };
+}
+
+export function serializeProject(document: TomoeProject): string {
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+export function parseProject(text: string): TomoeProject {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error('This file is not valid JSON.');
+  }
+  if (!isRecord(value) || value.format !== TOMOE_PROJECT_FORMAT) {
+    throw new Error('This is not a Tomoe project file.');
+  }
+
+  if (value.version === 1 || value.version === 2) {
+    validateMetadata(value.metadata);
+    if (value.version === 1) validateLegacySongV1(value.song);
+    else validateSong(value.song);
+    validateLegacyTrack(
+      value.track,
+      value.version === 1 ? 8 * BAR_TICKS : Number.MAX_SAFE_INTEGER,
+    );
+    validateSettings(value.settings);
+    return migrateLegacy(value as unknown as LegacyProject);
+  }
+
+  if (value.version === 3) {
+    validateMetadata(value.metadata);
+    validateSong(value.song);
+    validateParts(value.parts, true);
+    validateWorkspace(value.workspace, value.parts as Part[]);
+    validateSettings(value.settings);
+    return migrateVersion3(value as unknown as Version3Project);
+  }
+
+  if (value.version !== TOMOE_PROJECT_VERSION) {
+    throw new Error(`Tomoe project version ${String(value.version)} is not supported.`);
+  }
+  validateMetadata(value.metadata);
+  validateSong(value.song);
+  validateParts(value.parts);
+  validateWorkspace(value.workspace, value.parts as Part[]);
+  validateSettings(value.settings);
+  return value as unknown as TomoeProject;
+}
+
+export function projectFileName(name: string): string {
+  const safe = normalizeProjectName(name)
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/[. ]+$/g, '');
+  return `${safe || 'Tomoe idea'}${TOMOE_FILE_EXTENSION}`;
+}
+
+function migrateLegacy(legacy: LegacyProject): TomoeProject {
+  const parts = createInitialParts(legacy.track.instrumentId, legacy.track.notes);
+  const activePart = parts.find((part) => part.instrumentId === legacy.track.instrumentId)!;
+  return {
+    format: TOMOE_PROJECT_FORMAT,
+    version: TOMOE_PROJECT_VERSION,
+    metadata: { ...legacy.metadata },
+    song: {
+      beatsPerBar: BEATS_PER_BAR,
+      bpm: DEFAULT_BPM,
+      grid: '1/16',
+      playbackEnd: 'last-occupied-bar',
+    },
+    parts,
+    workspace: { activePartId: activePart.id },
+    settings: { ...legacy.settings },
+  };
+}
+
+function migrateVersion3(project: Version3Project): TomoeProject {
+  return {
+    format: TOMOE_PROJECT_FORMAT,
+    version: TOMOE_PROJECT_VERSION,
+    metadata: { ...project.metadata },
+    song: { ...project.song },
+    parts: fillPartSlots(project.parts),
+    workspace: { ...project.workspace },
+    settings: { ...project.settings },
+  };
+}
+
+function validateMetadata(value: unknown): asserts value is TomoeProject['metadata'] {
+  if (!isRecord(value)) throw new Error('Project metadata is missing.');
+  normalizeProjectName(asString(value.name, 'Project name'));
+  validateTimestamp(value.createdAt, 'creation');
+  validateTimestamp(value.updatedAt, 'update');
+}
+
+function validateSong(value: unknown): asserts value is TomoeProject['song'] {
+  if (
+    !isRecord(value) ||
+    value.beatsPerBar !== BEATS_PER_BAR ||
+    value.bpm !== DEFAULT_BPM ||
+    value.grid !== '1/16' ||
+    value.playbackEnd !== 'last-occupied-bar'
+  ) {
+    throw new Error('This project uses song settings that this Tomoe version cannot open.');
+  }
+}
+
+function validateLegacySongV1(value: unknown) {
+  if (
+    !isRecord(value) ||
+    value.bars !== 8 ||
+    value.beatsPerBar !== BEATS_PER_BAR ||
+    value.bpm !== DEFAULT_BPM ||
+    value.grid !== '1/16'
+  ) {
+    throw new Error('This project uses song settings that this Tomoe version cannot open.');
+  }
+}
+
+function validateLegacyTrack(value: unknown, maximumEnd: number): asserts value is LegacyTrack {
+  if (
+    !isRecord(value) ||
+    value.id !== 'melody' ||
+    value.name !== 'Melody' ||
+    !Array.isArray(value.notes)
+  ) {
+    throw new Error('The melody track is missing or invalid.');
+  }
+  if (!isInstrumentId(value.instrumentId)) {
+    throw new Error('The project uses an unknown instrument.');
+  }
+  validateNotes(value.notes, new Set(), maximumEnd);
+}
+
+function validateParts(value: unknown, legacyVersion3 = false): asserts value is Part[] {
+  if (
+    !Array.isArray(value) ||
+    (legacyVersion3
+      ? value.length < 1 || value.length > MAX_PARTS
+      : value.length !== MAX_PARTS)
+  ) {
+    throw new Error(
+      legacyVersion3
+        ? `A project must contain between 1 and ${MAX_PARTS} instrument parts.`
+        : `A project must contain exactly ${MAX_PARTS} voice slots.`,
+    );
+  }
+  const partIds = new Set<string>();
+  const noteIds = new Set<string>();
+  for (const item of value) {
+    if (!isRecord(item) || !Array.isArray(item.notes)) {
+      throw new Error('An instrument part is invalid.');
+    }
+    const id = asString(item.id, 'Part id');
+    if (partIds.has(id)) throw new Error('The project contains duplicate part ids.');
+    partIds.add(id);
+    const name = asString(item.name, 'Part name').trim();
+    if (!name || name.length > 80) throw new Error('A part name is invalid.');
+    const instrumentId = item.instrumentId;
+    if (instrumentId !== null && !isInstrumentId(instrumentId)) {
+      throw new Error('A part uses an unknown instrument.');
+    }
+    if (legacyVersion3 && instrumentId === null) {
+      throw new Error('A legacy part is missing its instrument.');
+    }
+    if (typeof item.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.color)) {
+      throw new Error('A part color is invalid.');
+    }
+    if (typeof item.visible !== 'boolean') throw new Error('Part visibility is invalid.');
+    if (instrumentId === null && (item.visible || item.notes.length > 0)) {
+      throw new Error('An unconfigured voice slot must be hidden and empty.');
+    }
+    validateNotes(item.notes, noteIds, Number.MAX_SAFE_INTEGER);
+    if (hasPartNoteOverlaps(item.notes as Note[])) {
+      throw new Error(`The part “${name}” contains overlapping notes on the same pitch.`);
+    }
+  }
+}
+
+function validateWorkspace(value: unknown, parts: readonly Part[]) {
+  if (!isRecord(value) || typeof value.activePartId !== 'string') {
+    throw new Error('Project workspace settings are missing.');
+  }
+  const active = parts.find((part) => part.id === value.activePartId);
+  if (!active) throw new Error('The active part does not exist.');
+  if (active.instrumentId === null) throw new Error('The active part must have a voice.');
+  if (!active.visible) throw new Error('The active part must be visible.');
+}
+
+function validateNotes(value: unknown[], ids: Set<string>, maximumEnd: number) {
+  for (const item of value) {
+    if (!isRecord(item)) throw new Error('A saved note is invalid.');
+    const id = asString(item.id, 'Note id');
+    if (ids.has(id)) throw new Error('The project contains duplicate note ids.');
+    ids.add(id);
+    if (!isIntegerBetween(item.pitch, 0, 127)) throw new Error('A note pitch is invalid.');
+    if (!isIntegerBetween(item.start, 0, maximumEnd - GRID_TICKS)) {
+      throw new Error('A note start is invalid.');
+    }
+    if (!isIntegerBetween(item.duration, GRID_TICKS, maximumEnd)) {
+      throw new Error('A note duration is invalid.');
+    }
+    const end = (item.start as number) + (item.duration as number);
+    if (!Number.isSafeInteger(end) || end > maximumEnd) throw new Error('A note end is invalid.');
+    if ((item.start as number) % GRID_TICKS !== 0 || (item.duration as number) % GRID_TICKS !== 0) {
+      throw new Error('A note is not aligned to the saved sixteenth-note grid.');
+    }
+    if (!isIntegerBetween(item.velocity, 1, 127)) throw new Error('A note velocity is invalid.');
+  }
+}
+
+function validateSettings(value: unknown): asserts value is TomoeProject['settings'] {
+  if (!isRecord(value) || typeof value.useMidiVelocity !== 'boolean') {
+    throw new Error('Project settings are missing or invalid.');
+  }
+}
+
+function validateTimestamp(value: unknown, label: string) {
+  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
+    throw new Error(`The project ${label} time is invalid.`);
+  }
+}
+
+function asString(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new Error(`${label} is invalid.`);
+  return value;
+}
+
+function isIntegerBetween(value: unknown, minimum: number, maximum: number) {
+  return Number.isSafeInteger(value) && (value as number) >= minimum && (value as number) <= maximum;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
