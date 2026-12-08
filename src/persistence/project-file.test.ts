@@ -31,7 +31,7 @@ describe('Tomoe project files', () => {
   it('round-trips readable versioned parts and workspace decisions', () => {
     const document = createProjectDocument(content(), new Date('2026-12-08T01:02:03Z'));
     const text = serializeProject(document);
-    expect(text).toContain('\n  "version": 4');
+    expect(text).toContain('\n  "version": 5');
     expect(parseProject(text)).toEqual(document);
     expect(document.parts[0].visible).toBe(false);
     expect(document.workspace.activePartId).toBe('part-electric-piano');
@@ -48,8 +48,8 @@ describe('Tomoe project files', () => {
 
   it('rejects unsupported versions, unsafe bounds, and same-part overlap', () => {
     const document = createProjectDocument(content());
-    expect(() => parseProject(JSON.stringify({ ...document, version: 5 }))).toThrow(
-      'version 5 is not supported',
+    expect(() => parseProject(JSON.stringify({ ...document, version: 6 }))).toThrow(
+      'version 6 is not supported',
     );
     document.parts[1].notes[0].duration = Number.MAX_SAFE_INTEGER;
     expect(() => parseProject(JSON.stringify(document))).toThrow('end is invalid');
@@ -82,7 +82,7 @@ describe('Tomoe project files', () => {
       settings: { useMidiVelocity: true },
     };
     const migrated = parseProject(JSON.stringify(legacy));
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.find((part) => part.instrumentId === 'warm-pad')?.notes).toEqual([note]);
     expect(migrated.workspace.activePartId).toBe('part-warm-pad');
@@ -96,7 +96,7 @@ describe('Tomoe project files', () => {
       version: 3,
       parts: legacyParts,
     }));
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.slice(3).every((part) => part.instrumentId === null)).toBe(true);
   });
@@ -116,6 +116,40 @@ describe('Tomoe project files', () => {
     const invalid = createProjectDocument(content());
     invalid.parts[3].notes = [{ ...note, id: 'empty-slot-note' }];
     expect(() => parseProject(serializeProject(invalid))).toThrow('hidden and empty');
+  });
+
+  it('round-trips a MIDI output voice and migrates version 4 voices to FluidSynth', () => {
+    const external = content();
+    external.parts[3] = {
+      ...external.parts[3],
+      name: 'FM-1',
+      instrumentId: null,
+      midiOutput: { id: 'output-1', name: 'FM-1', manufacturer: 'M-VAVE' },
+      visible: true,
+      notes: [{ ...note, id: 'external-note' }],
+    };
+    const saved = createProjectDocument(external);
+    expect(parseProject(serializeProject(saved)).parts[3]).toMatchObject({
+      instrumentId: null,
+      midiOutput: { id: 'output-1', name: 'FM-1', manufacturer: 'M-VAVE' },
+    });
+
+    const version4 = JSON.parse(serializeProject(createProjectDocument(content())));
+    version4.version = 4;
+    for (const part of version4.parts) delete part.midiOutput;
+    const migrated = parseProject(JSON.stringify(version4));
+    expect(migrated.version).toBe(5);
+    expect(migrated.parts.every((part) => part.midiOutput === null)).toBe(true);
+
+    const conflicting = createProjectDocument(content());
+    conflicting.parts[0].midiOutput = {
+      id: 'output-1',
+      name: 'FM-1',
+      manufacturer: 'M-VAVE',
+    };
+    expect(() => parseProject(serializeProject(conflicting))).toThrow(
+      'cannot use FluidSynth and MIDI Out',
+    );
   });
 
   it('creates a filesystem-safe plaintext filename', () => {

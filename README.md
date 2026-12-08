@@ -6,7 +6,7 @@ Try the hosted version at **[n5hxr.github.io/Tomoe](https://n5hxr.github.io/Tomo
 
 ## Current milestone
 
-The playable piano-roll MVP, MPK Mini live audition, MIDI recording, and project persistence are complete and accepted. The current M8 build adds concurrent colored instrument parts on one shared piano roll, with independent visibility, playback channels, active-part editing, and version-3 project persistence.
+The playable piano roll supports concurrent colored parts, FluidSynth voices, MPK Mini audition and recording, external MIDI output voices, harmony guidance, and versioned project persistence.
 
 ## Development stack
 

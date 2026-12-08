@@ -95,7 +95,6 @@ export class BrowserSynth {
   }
 
   selectPart(partId: string): void {
-    if (!this.partChannels.has(partId)) return;
     this.stopAudition();
     this.releaseLiveNotes();
     this.activePartId = partId;

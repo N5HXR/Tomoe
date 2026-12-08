@@ -11,7 +11,7 @@ import {
 import { DEFAULT_BPM } from '../transport/schedule';
 
 export const TOMOE_PROJECT_FORMAT = 'tomoe-project';
-export const TOMOE_PROJECT_VERSION = 4;
+export const TOMOE_PROJECT_VERSION = 5;
 export const TOMOE_FILE_EXTENSION = '.tomoe.json';
 
 export interface TomoeProject {
@@ -42,10 +42,12 @@ interface LegacyProject {
   settings: TomoeProject['settings'];
 }
 
-interface Version3Project {
+type LegacySavedPart = Omit<Part, 'midiOutput'>;
+
+interface LegacyPartsProject {
   metadata: TomoeProject['metadata'];
   song: TomoeProject['song'];
-  parts: Part[];
+  parts: LegacySavedPart[];
   workspace: TomoeProject['workspace'];
   settings: TomoeProject['settings'];
 }
@@ -121,13 +123,16 @@ export function parseProject(text: string): TomoeProject {
     return migrateLegacy(value as unknown as LegacyProject);
   }
 
-  if (value.version === 3) {
+  if (value.version === 3 || value.version === 4) {
     validateMetadata(value.metadata);
     validateSong(value.song);
-    validateParts(value.parts, true);
-    validateWorkspace(value.workspace, value.parts as Part[]);
+    validateParts(value.parts, value.version);
+    validateLegacyWorkspace(value.workspace, value.parts as LegacySavedPart[]);
     validateSettings(value.settings);
-    return migrateVersion3(value as unknown as Version3Project);
+    return migratePartsProject(
+      value as unknown as LegacyPartsProject,
+      value.version === 3,
+    );
   }
 
   if (value.version !== TOMOE_PROJECT_VERSION) {
@@ -135,7 +140,7 @@ export function parseProject(text: string): TomoeProject {
   }
   validateMetadata(value.metadata);
   validateSong(value.song);
-  validateParts(value.parts);
+  validateParts(value.parts, TOMOE_PROJECT_VERSION);
   validateWorkspace(value.workspace, value.parts as Part[]);
   validateSettings(value.settings);
   return value as unknown as TomoeProject;
@@ -167,13 +172,17 @@ function migrateLegacy(legacy: LegacyProject): TomoeProject {
   };
 }
 
-function migrateVersion3(project: Version3Project): TomoeProject {
+function migratePartsProject(
+  project: LegacyPartsProject,
+  fillSlots: boolean,
+): TomoeProject {
+  const migrated = project.parts.map((part) => ({ ...part, midiOutput: null }));
   return {
     format: TOMOE_PROJECT_FORMAT,
     version: TOMOE_PROJECT_VERSION,
     metadata: { ...project.metadata },
     song: { ...project.song },
-    parts: fillPartSlots(project.parts),
+    parts: fillSlots ? fillPartSlots(migrated) : migrated,
     workspace: { ...project.workspace },
     settings: { ...project.settings },
   };
@@ -225,7 +234,8 @@ function validateLegacyTrack(value: unknown, maximumEnd: number): asserts value 
   validateNotes(value.notes, new Set(), maximumEnd);
 }
 
-function validateParts(value: unknown, legacyVersion3 = false): asserts value is Part[] {
+function validateParts(value: unknown, version: 3 | 4 | 5): asserts value is Part[] {
+  const legacyVersion3 = version === 3;
   if (
     !Array.isArray(value) ||
     (legacyVersion3
@@ -256,11 +266,15 @@ function validateParts(value: unknown, legacyVersion3 = false): asserts value is
     if (legacyVersion3 && instrumentId === null) {
       throw new Error('A legacy part is missing its instrument.');
     }
+    const midiOutput = version === 5 ? validateMidiOutput(item.midiOutput) : null;
+    if (version === 5 && instrumentId !== null && midiOutput !== null) {
+      throw new Error('A part cannot use FluidSynth and MIDI Out at the same time.');
+    }
     if (typeof item.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.color)) {
       throw new Error('A part color is invalid.');
     }
     if (typeof item.visible !== 'boolean') throw new Error('Part visibility is invalid.');
-    if (instrumentId === null && (item.visible || item.notes.length > 0)) {
+    if (instrumentId === null && midiOutput === null && (item.visible || item.notes.length > 0)) {
       throw new Error('An unconfigured voice slot must be hidden and empty.');
     }
     validateNotes(item.notes, noteIds, Number.MAX_SAFE_INTEGER);
@@ -270,7 +284,31 @@ function validateParts(value: unknown, legacyVersion3 = false): asserts value is
   }
 }
 
+function validateMidiOutput(value: unknown) {
+  if (value === null) return null;
+  if (!isRecord(value)) throw new Error('A MIDI output destination is invalid.');
+  const id = asString(value.id, 'MIDI output id').trim();
+  const name = asString(value.name, 'MIDI output name').trim();
+  const manufacturer = asString(value.manufacturer, 'MIDI output manufacturer').trim();
+  if (!id || !name || id.length > 256 || name.length > 256 || manufacturer.length > 256) {
+    throw new Error('A MIDI output destination is invalid.');
+  }
+  return { id, name, manufacturer };
+}
+
 function validateWorkspace(value: unknown, parts: readonly Part[]) {
+  if (!isRecord(value) || typeof value.activePartId !== 'string') {
+    throw new Error('Project workspace settings are missing.');
+  }
+  const active = parts.find((part) => part.id === value.activePartId);
+  if (!active) throw new Error('The active part does not exist.');
+  if (active.instrumentId === null && active.midiOutput === null) {
+    throw new Error('The active part must have a voice.');
+  }
+  if (!active.visible) throw new Error('The active part must be visible.');
+}
+
+function validateLegacyWorkspace(value: unknown, parts: readonly LegacySavedPart[]) {
   if (!isRecord(value) || typeof value.activePartId !== 'string') {
     throw new Error('Project workspace settings are missing.');
   }

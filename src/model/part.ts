@@ -18,14 +18,28 @@ export const PART_COLORS = [
   '#78A879',
 ] as const;
 
+export interface MidiOutputTarget {
+  id: string;
+  name: string;
+  manufacturer: string;
+}
+
+export type PartVoice =
+  | { type: 'fluidsynth'; instrumentId: InstrumentId }
+  | { type: 'midi-output'; output: MidiOutputTarget };
+
 export interface Part {
   id: string;
   name: string;
   instrumentId: InstrumentId | null;
+  midiOutput: MidiOutputTarget | null;
   color: string;
   visible: boolean;
   notes: Note[];
 }
+
+export const partIsConfigured = (part: Part) =>
+  part.instrumentId !== null || part.midiOutput !== null;
 
 export function createInitialParts(
   activeInstrumentId: InstrumentId = 'piano',
@@ -38,6 +52,7 @@ export function createInitialParts(
       id: instrumentId ? `part-${instrumentId}` : `part-${index + 1}`,
       name: instrument ? instrument.shortName ?? instrument.name : `Voice ${index + 1}`,
       instrumentId,
+      midiOutput: null,
       color: PART_COLORS[index],
       visible: instrument !== null,
       notes: instrumentId === activeInstrumentId ? cloneNotes(activeNotes) : [],
@@ -57,6 +72,7 @@ export function fillPartSlots(parts: readonly Part[]): Part[] {
       id,
       name: `Voice ${index + 1}`,
       instrumentId: null,
+      midiOutput: null,
       color: PART_COLORS[index],
       visible: false,
       notes: [],

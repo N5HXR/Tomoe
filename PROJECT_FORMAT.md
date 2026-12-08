@@ -1,4 +1,4 @@
-# Tomoe project format — version 4
+# Tomoe project format — version 5
 
 Tomoe projects are UTF-8, plain-text JSON files. The conventional filename suffix is `.tomoe.json`. Browser-local saves contain the same serialized document as disk files.
 
@@ -11,18 +11,18 @@ Tomoe projects are UTF-8, plain-text JSON files. The conventional filename suffi
 - `song.playbackEnd` is currently `last-occupied-bar`. It remains separate from future loop regions.
 - A project contains eight stable voice slots. MIDI/FluidSynth channel numbers are runtime details and are never saved.
 - Part ids and note ids are stable and unique. Notes belong to their containing part.
-- A configured part saves its instrument, color, visibility, and notes. An empty slot has a null instrument, is hidden, and has no notes. The workspace saves the active configured part.
+- A configured part uses exactly one destination: a FluidSynth instrument or an external MIDI output. MIDI output identity is saved by browser id, name, and manufacturer so Tomoe can recover by device identity if the browser id changes. An empty slot has neither destination, is hidden, and has no notes.
 - Notes in different parts may overlap freely. Notes at the same pitch may not overlap within one part.
-- Versions 1 and 2 single-track projects and version 3 three-part projects are validated and migrated to version 4 in memory. Saving writes version 4.
+- Versions 1 and 2 single-track projects and version 3 or 4 multi-part projects are validated and migrated to version 5 in memory. Saving writes version 5.
 
-## Version 4 example
+## Version 5 example
 
 This abridged example shows configured and empty slot shapes; a valid document contains all eight slots.
 
 ```json
 {
   "format": "tomoe-project",
-  "version": 4,
+  "version": 5,
   "metadata": {
     "name": "Evening melody",
     "createdAt": "2026-12-08T01:20:00.000Z",
@@ -39,6 +39,7 @@ This abridged example shows configured and empty slot shapes; a valid document c
       "id": "part-piano",
       "name": "Piano",
       "instrumentId": "piano",
+      "midiOutput": null,
       "color": "#D6A15F",
       "visible": true,
       "notes": [
@@ -55,16 +56,22 @@ This abridged example shows configured and empty slot shapes; a valid document c
       "id": "part-warm-pad",
       "name": "Synth Pad",
       "instrumentId": "warm-pad",
+      "midiOutput": null,
       "color": "#9A86B8",
       "visible": false,
       "notes": []
     },
     {
       "id": "part-4",
-      "name": "Voice 4",
+      "name": "FM-1",
       "instrumentId": null,
+      "midiOutput": {
+        "id": "browser-output-id",
+        "name": "FM-1",
+        "manufacturer": "M-VAVE"
+      },
       "color": "#C97868",
-      "visible": false,
+      "visible": true,
       "notes": []
     }
   ],
@@ -77,6 +84,6 @@ This abridged example shows configured and empty slot shapes; a valid document c
 }
 ```
 
-## Version 4 validation
+## Version 5 validation
 
-Tomoe validates imported text before replacing the current piano roll. It requires supported song settings, eight valid voice slots, a known General MIDI instrument or a valid empty slot, a six-digit hexadecimal color for every slot, an existing visible configured active part, globally unique ids, MIDI pitch and velocity ranges, safe grid-aligned note timing, and no same-pitch overlap inside a part. Cross-part overlap is valid. Invalid or newer documents produce a visible error and leave the current idea untouched.
+Tomoe validates imported text before replacing the current piano roll. It requires supported song settings, eight valid voice slots, exactly one valid destination for each configured part, a six-digit hexadecimal color for every slot, an existing visible configured active part, globally unique ids, MIDI pitch and velocity ranges, safe grid-aligned note timing, and no same-pitch overlap inside a part. Cross-part overlap is valid. Invalid or newer documents produce a visible error and leave the current idea untouched.

@@ -2,11 +2,12 @@
   import { onDestroy } from 'svelte';
   import { PartHistory } from './editing/part-history';
   import { BrowserSynth, type SynthState } from './lib/synth';
-  import { instrumentById, type InstrumentId } from './lib/instruments';
+  import { instrumentById } from './lib/instruments';
   import {
     MidiController,
     resolveMidiVelocity,
     type MidiInputInfo,
+    type MidiOutputInfo,
     type MidiStatus,
   } from './midi/midi-controller';
   import {
@@ -23,8 +24,10 @@
     cloneParts,
     createInitialParts,
     findNoteCollision,
+    partIsConfigured,
     replacePartNotes,
     type Part,
+    type PartVoice,
   } from './model/part';
   import {
     finishRecordedNote,
@@ -35,6 +38,7 @@
     DEFAULT_BPM,
     buildPlaybackEvents,
     secondsToTicks,
+    type PlaybackEvent,
   } from './transport/schedule';
   import PianoRoll from './ui/PianoRoll.svelte';
   import PartSettingsModal from './ui/PartSettingsModal.svelte';
@@ -55,6 +59,7 @@
   let playbackStartBar = 0;
   let animationFrame: number | null = null;
   let midiInputs: MidiInputInfo[] = [];
+  let midiOutputs: MidiOutputInfo[] = [];
   let selectedMidiInputId = '';
   let midiStatus: MidiStatus = {
     state: 'idle',
@@ -100,6 +105,13 @@
     onInputsChanged: (inputs, selectedId) => {
       midiInputs = inputs;
       selectedMidiInputId = selectedId;
+    },
+    onOutputsChanged: (outputs) => {
+      midiOutputs = outputs;
+      if (
+        transportActive &&
+        parts.some((part) => part.midiOutput && !outputIsConnected(part.midiOutput, outputs))
+      ) stopTransport();
     },
     onStatusChanged: (status) => {
       midiStatus = status;
@@ -155,14 +167,15 @@
 
   function chooseMidiInput(event: Event) {
     const id = (event.currentTarget as HTMLSelectElement).value;
-    synth.releaseLiveNotes();
+    releasePerformanceNotes();
     midi.selectInput(id);
   }
 
   function choosePart(partId: string) {
     if (controlsLocked) return;
     const selectedPart = parts.find((part) => part.id === partId);
-    if (!selectedPart?.instrumentId) return;
+    if (!selectedPart || !partIsConfigured(selectedPart)) return;
+    releasePerformanceNotes();
     parts = parts.map((part) =>
       part.id === partId ? { ...part, visible: true } : part,
     );
@@ -173,7 +186,7 @@
 
   function togglePartVisibility(partId: string) {
     const part = parts.find((candidate) => candidate.id === partId);
-    if (controlsLocked || partId === activePartId || !part?.instrumentId) return;
+    if (controlsLocked || partId === activePartId || !part || !partIsConfigured(part)) return;
     parts = parts.map((part) =>
       part.id === partId ? { ...part, visible: !part.visible } : part,
     );
@@ -225,7 +238,7 @@
 
     try {
       transportEndTick = playbackEndTick(allNotes);
-      playbackStartTime = await synth.scheduleSequence(
+      playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM, playbackStartTick),
       );
       playheadTick = playbackStartTick;
@@ -241,7 +254,7 @@
       cancelAnimationFrame(animationFrame);
       animationFrame = null;
     }
-    if (isPlaying) synth.stopSequence();
+    if (isPlaying) stopScheduledPlayback();
     isPlaying = false;
     playheadTick = playbackStartTick;
   }
@@ -290,11 +303,11 @@
     }
 
     try {
-      playbackStartTime = await synth.scheduleSequence(
+      playbackStartTime = await schedulePlayback(
         buildPlaybackEvents(parts, DEFAULT_BPM),
       );
       if (token !== countInToken) {
-        synth.stopSequence();
+        stopScheduledPlayback();
         return;
       }
       isCountingIn = false;
@@ -328,7 +341,16 @@
   function handleMidiNoteOn(pitch: number, sourceVelocity: number) {
     if (state !== 'ready') return;
     const velocity = resolveMidiVelocity(sourceVelocity, useMidiVelocity);
-    synth.playLiveNote(pitch, velocity);
+    if (activePart.midiOutput) {
+      try {
+        midi.playLiveOutputNote(activePart.midiOutput, pitch, velocity);
+      } catch (error) {
+        errorMessage = error instanceof Error ? error.message : 'The MIDI output could not play.';
+        return;
+      }
+    } else {
+      synth.playLiveNote(pitch, velocity);
+    }
     if (!isRecording) return;
 
     const onsetSeconds = recordingElapsedSeconds();
@@ -343,6 +365,7 @@
 
   function handleMidiNoteOff(pitch: number) {
     synth.releaseLiveNote(pitch);
+    midi.releaseLiveOutputNote(pitch);
     if (isRecording) closeRecordedPitch(pitch, recordingElapsedSeconds());
   }
 
@@ -353,7 +376,7 @@
         closeRecordedPitch(pitch, releaseSeconds);
       }
     }
-    synth.releaseLiveNotes();
+    releasePerformanceNotes();
   }
 
   function finishRecording(releaseSeconds = recordingElapsedSeconds()) {
@@ -364,7 +387,7 @@
     isRecording = false;
     if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     animationFrame = null;
-    synth.stopSequence();
+    stopScheduledPlayback();
     const completedNotes = [...recordingBaseNotes, ...recordedNotes];
     rememberNewNotes(recordingBaseNotes, completedNotes);
     parts = history.commit(
@@ -396,10 +419,11 @@
   function audition(pitch: number) {
     if (state !== 'ready') return;
     try {
-      synth.playNote(pitch);
+      if (activePart.midiOutput) midi.playOutputNote(activePart.midiOutput, pitch);
+      else synth.playNote(pitch);
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'The note could not play.';
-      state = 'error';
+      if (!activePart.midiOutput) state = 'error';
     }
   }
 
@@ -438,16 +462,22 @@
     settingsPartId = partId;
   }
 
-  function configurePart(partId: string, instrumentId: InstrumentId, color: string) {
+  function configurePart(partId: string, voice: PartVoice, color: string) {
     if (controlsLocked) return;
-    const instrument = instrumentById(instrumentId);
-    if (!instrument) return;
+    const instrument = voice.type === 'fluidsynth'
+      ? instrumentById(voice.instrumentId)
+      : null;
+    if (voice.type === 'fluidsynth' && !instrument) return;
+    releasePerformanceNotes();
     const nextParts = parts.map((part) =>
       part.id === partId
         ? {
             ...part,
-            instrumentId,
-            name: instrument.shortName ?? instrument.name,
+            instrumentId: voice.type === 'fluidsynth' ? voice.instrumentId : null,
+            midiOutput: voice.type === 'midi-output' ? voice.output : null,
+            name: voice.type === 'fluidsynth'
+              ? instrument?.shortName ?? instrument?.name ?? part.name
+              : voice.output.name,
             color,
             visible: true,
           }
@@ -457,6 +487,47 @@
     activePartId = partId;
     selectedIds = [];
     if (state === 'ready') synth.configureParts(nextParts, partId);
+  }
+
+  function outputIsConnected(
+    target: MidiOutputInfo,
+    outputs: readonly MidiOutputInfo[] = midiOutputs,
+  ) {
+    return outputs.some((output) =>
+      output.id === target.id ||
+      (output.name === target.name && output.manufacturer === target.manufacturer)
+    );
+  }
+
+  function midiOutputEvents(events: readonly PlaybackEvent[]) {
+    const byPart = new Map(parts.map((part) => [part.id, part]));
+    return events.flatMap((event) => {
+      const output = byPart.get(event.partId)?.midiOutput;
+      return output ? [{ ...event, output }] : [];
+    });
+  }
+
+  async function schedulePlayback(events: readonly PlaybackEvent[]) {
+    const outputEvents = midiOutputEvents(events);
+    midi.assertOutputsAvailable(outputEvents.map((event) => event.output));
+    const startTime = await synth.scheduleSequence(events);
+    try {
+      midi.scheduleOutputSequence(outputEvents);
+      return startTime;
+    } catch (error) {
+      synth.stopSequence();
+      throw error;
+    }
+  }
+
+  function stopScheduledPlayback() {
+    synth.stopSequence();
+    midi.stopOutputSequence();
+  }
+
+  function releasePerformanceNotes() {
+    synth.releaseLiveNotes();
+    midi.releaseAllOutputNotes();
   }
 
   function setPlaybackStart(barIndex: number) {
@@ -659,10 +730,10 @@
             class="part-chip"
             class:selected={activePartId === part.id}
             class:hidden={!part.visible}
-            class:unconfigured={!part.instrumentId}
+            class:unconfigured={!partIsConfigured(part)}
             style={`--part-color: ${part.color}`}
           >
-            {#if part.instrumentId}
+            {#if partIsConfigured(part)}
               <label title={activePartId === part.id ? 'The active instrument is always visible' : `Show ${part.name} notes`}>
                 <input
                   type="checkbox"
@@ -678,9 +749,13 @@
             <button
               class="part-select"
               aria-pressed={activePartId === part.id}
-              disabled={controlsLocked || !part.instrumentId}
+              disabled={controlsLocked || !partIsConfigured(part)}
               onclick={() => choosePart(part.id)}
-              title={part.instrumentId ? part.name : `${part.name} is empty`}
+              title={partIsConfigured(part)
+                ? part.midiOutput
+                  ? `${part.name} · MIDI Out`
+                  : part.name
+                : `${part.name} is empty`}
             >
               <span class="part-swatch" aria-hidden="true"></span>
               {part.name}
@@ -779,6 +854,7 @@
 {#if settingsPart}
   <PartSettingsModal
     part={settingsPart}
+    {midiOutputs}
     disabled={controlsLocked}
     onSave={configurePart}
     onClose={() => settingsPartId = null}

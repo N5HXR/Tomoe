@@ -8,6 +8,20 @@ export interface MidiInputInfo {
   manufacturer: string;
 }
 
+export interface MidiOutputInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+}
+
+export interface MidiOutputPlaybackEvent {
+  output: MidiOutputInfo;
+  pitch: number;
+  velocity: number;
+  startMs: number;
+  durationMs: number;
+}
+
 export type MidiConnectionState =
   | 'idle'
   | 'requesting'
@@ -68,13 +82,25 @@ interface MidiControllerCallbacks {
   onNoteOff: (pitch: number) => void;
   onReleaseAll: () => void;
   onInputsChanged: (inputs: MidiInputInfo[], selectedId: string) => void;
+  onOutputsChanged: (outputs: MidiOutputInfo[]) => void;
   onStatusChanged: (status: MidiStatus) => void;
 }
+
+const MIDI_CHANNEL = 0;
+const NOTE_ON = 0x90 | MIDI_CHANNEL;
+const NOTE_OFF = 0x80 | MIDI_CHANNEL;
+const CONTROL_CHANGE = 0xb0 | MIDI_CHANNEL;
+const ALL_SOUND_OFF = 120;
+const ALL_NOTES_OFF = 123;
 
 export class MidiController {
   private access: MIDIAccess | null = null;
   private selectedInput: MIDIInput | null = null;
   private preferredName = '';
+  private liveOutputNotes = new Map<number, MidiOutputInfo>();
+  private outputAuditionTimer: ReturnType<typeof setTimeout> | null = null;
+  private outputAudition: { pitch: number; output: MidiOutputInfo } | null = null;
+  private scheduledOutputs = new Set<MIDIOutput>();
 
   constructor(private readonly callbacks: MidiControllerCallbacks) {}
 
@@ -93,8 +119,8 @@ export class MidiController {
     });
 
     this.access = await navigator.requestMIDIAccess({ sysex: false });
-    this.access.onstatechange = () => this.refreshInputs();
-    this.refreshInputs(true);
+    this.access.onstatechange = () => this.refreshPorts();
+    this.refreshPorts(true);
   }
 
   selectInput(id: string): void {
@@ -107,10 +133,98 @@ export class MidiController {
   }
 
   disconnect(): void {
+    this.stopOutputSequence();
+    this.releaseAllOutputNotes();
     if (this.access) this.access.onstatechange = null;
     this.detach();
     this.access = null;
     this.preferredName = '';
+    this.callbacks.onOutputsChanged([]);
+  }
+
+  playOutputNote(output: MidiOutputInfo, pitch: number, velocity = 100, durationMs = 560): void {
+    this.stopOutputAudition();
+    const port = this.requireOutput(output);
+    const normalizedPitch = clampMidi(pitch, 0);
+    port.send([NOTE_ON, normalizedPitch, clampMidi(velocity, 1)]);
+    this.outputAudition = { pitch: normalizedPitch, output };
+    this.outputAuditionTimer = setTimeout(() => {
+      this.sendOutputNoteOff(output, normalizedPitch);
+      this.outputAudition = null;
+      this.outputAuditionTimer = null;
+    }, durationMs);
+  }
+
+  playLiveOutputNote(output: MidiOutputInfo, pitch: number, velocity: number): void {
+    this.stopOutputAudition();
+    const normalizedPitch = clampMidi(pitch, 0);
+    const previous = this.liveOutputNotes.get(normalizedPitch);
+    if (previous) this.sendOutputNoteOff(previous, normalizedPitch);
+    this.requireOutput(output).send([
+      NOTE_ON,
+      normalizedPitch,
+      clampMidi(velocity, 1),
+    ]);
+    this.liveOutputNotes.set(normalizedPitch, output);
+  }
+
+  releaseLiveOutputNote(pitch: number): void {
+    const normalizedPitch = clampMidi(pitch, 0);
+    const output = this.liveOutputNotes.get(normalizedPitch);
+    if (!output) return;
+    this.sendOutputNoteOff(output, normalizedPitch);
+    this.liveOutputNotes.delete(normalizedPitch);
+  }
+
+  releaseAllOutputNotes(): void {
+    this.stopOutputAudition();
+    for (const [pitch, output] of this.liveOutputNotes) {
+      this.sendOutputNoteOff(output, pitch);
+    }
+    this.liveOutputNotes.clear();
+  }
+
+  assertOutputsAvailable(outputs: readonly MidiOutputInfo[]): void {
+    for (const output of outputs) this.requireOutput(output);
+  }
+
+  scheduleOutputSequence(
+    events: readonly MidiOutputPlaybackEvent[],
+    leadInMs = 60,
+  ): void {
+    this.stopOutputSequence();
+    const startTime = performance.now() + leadInMs;
+    for (const event of events) {
+      const output = this.requireOutput(event.output);
+      this.scheduledOutputs.add(output);
+      const pitch = clampMidi(event.pitch, 0);
+      output.send(
+        [NOTE_ON, pitch, clampMidi(event.velocity, 1)],
+        startTime + event.startMs,
+      );
+      output.send(
+        [NOTE_OFF, pitch, 0],
+        startTime + event.startMs + event.durationMs,
+      );
+    }
+  }
+
+  stopOutputSequence(): void {
+    for (const output of this.scheduledOutputs) {
+      try {
+        (output as MIDIOutput & { clear?: () => void }).clear?.();
+        output.send([CONTROL_CHANGE, ALL_NOTES_OFF, 0]);
+        output.send([CONTROL_CHANGE, ALL_SOUND_OFF, 0]);
+      } catch {
+        // A physically disconnected port cannot receive cleanup messages.
+      }
+    }
+    this.scheduledOutputs.clear();
+  }
+
+  private refreshPorts(chooseInitial = false): void {
+    this.refreshInputs(chooseInitial);
+    this.publishOutputs();
   }
 
   private refreshInputs(chooseInitial = false): void {
@@ -155,6 +269,13 @@ export class MidiController {
       .sort((left, right) => (left.name ?? '').localeCompare(right.name ?? ''));
   }
 
+  private connectedOutputs(): MIDIOutput[] {
+    if (!this.access?.outputs) return [];
+    return Array.from(this.access.outputs.values())
+      .filter((output) => output.state === 'connected')
+      .sort((left, right) => (left.name ?? '').localeCompare(right.name ?? ''));
+  }
+
   private attach(input: MIDIInput): void {
     if (this.selectedInput?.id !== input.id) this.detach();
     this.selectedInput = input;
@@ -178,6 +299,39 @@ export class MidiController {
     );
   }
 
+  private publishOutputs(): void {
+    this.callbacks.onOutputsChanged(this.connectedOutputs().map(toOutputInfo));
+  }
+
+  private requireOutput(target: MidiOutputInfo): MIDIOutput {
+    const output = this.findOutput(target);
+    if (!output) throw new Error(`MIDI output “${target.name}” is not connected.`);
+    return output;
+  }
+
+  private findOutput(target: MidiOutputInfo): MIDIOutput | null {
+    if (!this.access) return null;
+    const byId = this.access.outputs.get(target.id);
+    if (byId?.state === 'connected') return byId;
+    return this.connectedOutputs().find((output) =>
+      (output.name ?? 'MIDI output') === target.name &&
+      (output.manufacturer ?? '') === target.manufacturer
+    ) ?? null;
+  }
+
+  private sendOutputNoteOff(output: MidiOutputInfo, pitch: number): void {
+    this.findOutput(output)?.send([NOTE_OFF, clampMidi(pitch, 0), 0]);
+  }
+
+  private stopOutputAudition(): void {
+    if (this.outputAuditionTimer) clearTimeout(this.outputAuditionTimer);
+    this.outputAuditionTimer = null;
+    if (this.outputAudition) {
+      this.sendOutputNoteOff(this.outputAudition.output, this.outputAudition.pitch);
+      this.outputAudition = null;
+    }
+  }
+
   private handleMessage(event: MIDIMessageEvent): void {
     if (!event.data) return;
     const message = parseMidiMessage(event.data);
@@ -195,3 +349,12 @@ const toInputInfo = (input: MIDIInput): MidiInputInfo => ({
   name: input.name ?? 'MIDI keyboard',
   manufacturer: input.manufacturer ?? '',
 });
+
+const toOutputInfo = (output: MIDIOutput): MidiOutputInfo => ({
+  id: output.id,
+  name: output.name ?? 'MIDI output',
+  manufacturer: output.manufacturer ?? '',
+});
+
+const clampMidi = (value: number, minimum: number) =>
+  Math.min(127, Math.max(minimum, Math.round(value)));

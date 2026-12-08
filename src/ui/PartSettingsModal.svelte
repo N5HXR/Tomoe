@@ -3,24 +3,39 @@
   import {
     instrumentFamilies,
     instrumentById,
-    type InstrumentId,
   } from '../lib/instruments';
-  import { PART_COLORS, type Part } from '../model/part';
+  import type { MidiOutputInfo } from '../midi/midi-controller';
+  import { PART_COLORS, partIsConfigured, type Part, type PartVoice } from '../model/part';
 
   export let part: Part;
+  export let midiOutputs: MidiOutputInfo[] = [];
   export let disabled = false;
   export let onSave: (
     partId: string,
-    instrumentId: InstrumentId,
+    voice: PartVoice,
     color: string,
   ) => void;
   export let onClose: () => void;
 
   let dialog: HTMLDialogElement;
+  let destination: 'fluidsynth' | 'midi-output' = part.midiOutput
+    ? 'midi-output'
+    : 'fluidsynth';
   let instrumentId = part.instrumentId ?? 'piano';
+  let midiOutputId = (
+    part.midiOutput
+      ? midiOutputs.find((output) =>
+          output.id === part.midiOutput?.id ||
+          (output.name === part.midiOutput?.name &&
+            output.manufacturer === part.midiOutput?.manufacturer)
+        )?.id ?? part.midiOutput.id
+      : midiOutputs[0]?.id
+  ) ?? '';
   let color = part.color;
 
   $: selectedInstrument = instrumentById(instrumentId);
+  $: selectedOutput = midiOutputs.find((output) => output.id === midiOutputId) ??
+    (part.midiOutput?.id === midiOutputId ? part.midiOutput : null);
 
   onMount(() => dialog.showModal());
 
@@ -29,8 +44,16 @@
   }
 
   function save() {
-    if (disabled || !selectedInstrument) return;
-    onSave(part.id, selectedInstrument.id, color);
+    if (disabled) return;
+    const voice: PartVoice | null = destination === 'fluidsynth'
+      ? selectedInstrument
+        ? { type: 'fluidsynth', instrumentId: selectedInstrument.id }
+        : null
+      : selectedOutput
+        ? { type: 'midi-output', output: selectedOutput }
+        : null;
+    if (!voice) return;
+    onSave(part.id, voice, color);
     dialog.close();
   }
 </script>
@@ -46,24 +69,53 @@
     <header>
       <div>
         <span class="eyebrow">Track settings</span>
-        <h2 id="voice-dialog-title">{part.instrumentId ? `Change ${part.name}` : `Choose ${part.name}`}</h2>
+        <h2 id="voice-dialog-title">{partIsConfigured(part) ? `Change ${part.name}` : `Choose ${part.name}`}</h2>
       </div>
       <button class="close-button" type="button" onclick={() => dialog.close()} aria-label="Close">×</button>
     </header>
 
-    <label class="field">
-      <span>Instrument</span>
-      <select bind:value={instrumentId} disabled={disabled}>
-        {#each instrumentFamilies as family}
-          <optgroup label={family.name}>
-            {#each family.instruments as instrument}
-              <option value={instrument.id}>{instrument.name}</option>
-            {/each}
-          </optgroup>
-        {/each}
+    <label class="field destination-field">
+      <span>Destination</span>
+      <select bind:value={destination} disabled={disabled}>
+        <option value="fluidsynth">FluidSynth</option>
+        <option value="midi-output">MIDI Out</option>
       </select>
-      <small>{selectedInstrument?.family} · program {(selectedInstrument?.program ?? 0) + 1}</small>
     </label>
+
+    {#if destination === 'fluidsynth'}
+      <label class="field">
+        <span>Instrument</span>
+        <select bind:value={instrumentId} disabled={disabled}>
+          {#each instrumentFamilies as family}
+            <optgroup label={family.name}>
+              {#each family.instruments as instrument}
+                <option value={instrument.id}>{instrument.name}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        <small>{selectedInstrument?.family} · program {(selectedInstrument?.program ?? 0) + 1}</small>
+      </label>
+    {:else}
+      <label class="field">
+        <span>MIDI output</span>
+        <select bind:value={midiOutputId} disabled={disabled || midiOutputs.length === 0}>
+          {#if part.midiOutput && !midiOutputs.some((output) => output.id === part.midiOutput?.id)}
+            <option value={part.midiOutput.id}>{part.midiOutput.name} (not connected)</option>
+          {/if}
+          {#each midiOutputs as output}
+            <option value={output.id}>
+              {output.name}{output.manufacturer ? ` · ${output.manufacturer}` : ''}
+            </option>
+          {/each}
+        </select>
+        <small>
+          {midiOutputs.length > 0
+            ? 'Notes are sent on MIDI channel 1.'
+            : 'Use Connect MIDI in the toolbar, then reopen this dialog.'}
+        </small>
+      </label>
+    {/if}
 
     <fieldset disabled={disabled}>
       <legend>Track color</legend>
@@ -87,7 +139,12 @@
 
     <footer>
       <button type="button" onclick={() => dialog.close()}>Cancel</button>
-      <button class="save-button" type="button" onclick={save} disabled={disabled}>Use voice</button>
+      <button
+        class="save-button"
+        type="button"
+        onclick={save}
+        disabled={disabled || (destination === 'midi-output' && !selectedOutput)}
+      >Use voice</button>
     </footer>
   </section>
 </dialog>
@@ -170,6 +227,10 @@
   .field {
     display: grid;
     gap: 7px;
+  }
+
+  .destination-field {
+    margin-bottom: 14px;
   }
 
   .field > span,

@@ -88,7 +88,11 @@ describe('MidiController', () => {
       [other.id, other],
       [mpk.id, mpk],
     ]);
-    const access = { inputs, onstatechange: null } as unknown as MIDIAccess;
+    const access = {
+      inputs,
+      outputs: new Map<string, MIDIOutput>(),
+      onstatechange: null,
+    } as unknown as MIDIAccess;
     vi.stubGlobal('navigator', {
       requestMIDIAccess: vi.fn().mockResolvedValue(access),
     });
@@ -98,6 +102,7 @@ describe('MidiController', () => {
       onNoteOff: vi.fn(),
       onReleaseAll: vi.fn(),
       onInputsChanged: vi.fn(),
+      onOutputsChanged: vi.fn(),
       onStatusChanged: vi.fn(),
     };
     const controller = new MidiController(callbacks);
@@ -125,6 +130,38 @@ describe('MidiController', () => {
       message: 'Choose a MIDI keyboard.',
     });
   });
+
+  it('discovers MIDI outputs and restores a saved target by device identity', async () => {
+    const output = fakeMidiOutput('new-browser-id', 'FM-1');
+    const access = {
+      inputs: new Map<string, MIDIInput>(),
+      outputs: new Map<string, MIDIOutput>([[output.id, output]]),
+      onstatechange: null,
+    } as unknown as MIDIAccess;
+    vi.stubGlobal('navigator', {
+      requestMIDIAccess: vi.fn().mockResolvedValue(access),
+    });
+    const callbacks = {
+      onNoteOn: vi.fn(),
+      onNoteOff: vi.fn(),
+      onReleaseAll: vi.fn(),
+      onInputsChanged: vi.fn(),
+      onOutputsChanged: vi.fn(),
+      onStatusChanged: vi.fn(),
+    };
+    const controller = new MidiController(callbacks);
+
+    await controller.connect();
+    expect(callbacks.onOutputsChanged).toHaveBeenLastCalledWith([
+      { id: 'new-browser-id', name: 'FM-1', manufacturer: 'M-VAVE' },
+    ]);
+
+    const savedTarget = { id: 'old-browser-id', name: 'FM-1', manufacturer: 'M-VAVE' };
+    controller.playLiveOutputNote(savedTarget, 40, 73);
+    controller.releaseLiveOutputNote(40);
+    expect(output.send).toHaveBeenNthCalledWith(1, [0x90, 40, 73]);
+    expect(output.send).toHaveBeenNthCalledWith(2, [0x80, 40, 0]);
+  });
 });
 
 function fakeMidiInput(id: string, name: string): MIDIInput {
@@ -135,4 +172,15 @@ function fakeMidiInput(id: string, name: string): MIDIInput {
     state: 'connected',
     onmidimessage: null,
   } as unknown as MIDIInput;
+}
+
+function fakeMidiOutput(id: string, name: string): MIDIOutput {
+  return {
+    id,
+    name,
+    manufacturer: 'M-VAVE',
+    state: 'connected',
+    send: vi.fn(),
+    clear: vi.fn(),
+  } as unknown as MIDIOutput;
 }
