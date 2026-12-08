@@ -533,7 +533,11 @@ h1 {
 }
 
 .audio-take-block {
+  position: relative;
+  flex: 1;
   min-width: 150px;
+  max-width: 520px;
+  min-height: 28px;
   padding: 5px 10px;
   overflow: hidden;
   border: 1px solid #53756c;
@@ -542,6 +546,60 @@ h1 {
   background: linear-gradient(90deg, #29433c, #21342f);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.audio-take-block.muted {
+  opacity: 0.52;
+}
+
+.audio-take-block > span {
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 3px #16201d;
+}
+
+.audio-waveform {
+  position: absolute;
+  inset: 3px 5px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.34;
+}
+
+.audio-waveform span {
+  flex: 1;
+  min-width: 1px;
+  border-radius: 1px;
+  background: #8ed1c0;
+}
+
+.audio-take-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.audio-take-controls output {
+  min-width: 48px;
+  color: #b9c9c3;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.audio-take-summary .audio-take-controls button {
+  min-width: 27px;
+  padding: 0 6px;
+}
+
+.audio-take-summary .audio-take-controls button:first-child {
+  min-width: 49px;
+}
+
+.audio-take-summary .audio-take-controls button.active {
+  border-color: #81564f;
+  color: #e1bbb3;
+  background: #3c2926;
 }
 
 .audio-take-summary button {

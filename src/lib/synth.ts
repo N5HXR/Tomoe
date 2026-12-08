@@ -196,12 +196,16 @@ export class BrowserSynth {
     transportStartTime: number,
     delaySeconds: number,
     offsetSeconds: number,
+    gainValue = 1,
   ): void {
     if (!this.context) throw new Error('The instrument is not ready yet.');
     if (offsetSeconds >= buffer.duration) return;
     const source = this.context.createBufferSource();
+    const gain = this.context.createGain();
     source.buffer = buffer;
-    source.connect(this.context.destination);
+    gain.gain.value = Math.max(0, gainValue);
+    source.connect(gain);
+    gain.connect(this.context.destination);
     source.addEventListener('ended', () => this.audioSources.delete(source), { once: true });
     this.audioSources.add(source);
     source.start(

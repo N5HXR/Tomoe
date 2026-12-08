@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { AudioCapture, type AudioInputInfo } from './audio/audio-capture';
-  import { audioEndTick, audioPlaybackWindow } from './audio/audio-track';
+  import {
+    audioEndTick,
+    audioPlaybackWindow,
+    dbToGain,
+    waveformPeaks,
+  } from './audio/audio-track';
   import { PartHistory } from './editing/part-history';
   import { BrowserSynth, type SynthState } from './lib/synth';
   import { instrumentById } from './lib/instruments';
@@ -55,6 +60,9 @@
     buffer: AudioBuffer;
     startTick: number;
     durationSeconds: number;
+    gainDb: number;
+    muted: boolean;
+    peaks: number[];
   }
 
   let parts: Part[] = createInitialParts();
@@ -527,6 +535,14 @@
         buffer,
         startTick: recordingStartTick,
         durationSeconds: buffer.duration,
+        gainDb: 0,
+        muted: false,
+        peaks: waveformPeaks(
+          Array.from(
+            { length: buffer.numberOfChannels },
+            (_, channel) => buffer.getChannelData(channel),
+          ),
+        ),
       };
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'The audio take could not be completed.';
@@ -561,6 +577,23 @@
       !window.confirm('Clear the recorded audio take? This test build does not save audio files.')
     ) return;
     audioTake = null;
+  }
+
+  function adjustAudioGain(deltaDb: number) {
+    if (!audioTake || controlsLocked) return;
+    audioTake = {
+      ...audioTake,
+      gainDb: Math.min(24, Math.max(-24, audioTake.gainDb + deltaDb)),
+    };
+  }
+
+  function toggleAudioMute() {
+    if (!audioTake || controlsLocked) return;
+    audioTake = { ...audioTake, muted: !audioTake.muted };
+  }
+
+  function formatGain(decibels: number) {
+    return `${decibels > 0 ? '+' : ''}${decibels} dB`;
   }
 
   function audition(pitch: number) {
@@ -677,6 +710,7 @@
             startTime,
             window.delaySeconds,
             window.offsetSeconds,
+            audioTake.muted ? 0 : dbToGain(audioTake.gainDb),
           );
         }
       }
@@ -1019,10 +1053,38 @@
       </div>
       <div class="audio-take-summary">
         {#if audioTake}
-          <span class="audio-take-block">
-            Take · measure {Math.floor(audioTake.startTick / BAR_TICKS) + 1}
-            · {audioTake.durationSeconds.toFixed(1)}s
-          </span>
+          <div class="audio-take-block" class:muted={audioTake.muted}>
+            <div class="audio-waveform" aria-hidden="true">
+              {#each audioTake.peaks as peak}
+                <span style={`height: ${Math.max(4, peak * 100)}%`}></span>
+              {/each}
+            </div>
+            <span>
+              Take · measure {Math.floor(audioTake.startTick / BAR_TICKS) + 1}
+              · {audioTake.durationSeconds.toFixed(1)}s
+            </span>
+          </div>
+          <div class="audio-take-controls" aria-label="Audio take controls">
+            <button
+              class:active={audioTake.muted}
+              aria-pressed={audioTake.muted}
+              onclick={toggleAudioMute}
+              disabled={controlsLocked}
+            >{audioTake.muted ? 'Muted' : 'Mute'}</button>
+            <button
+              onclick={() => adjustAudioGain(-3)}
+              disabled={controlsLocked || audioTake.gainDb <= -24}
+              aria-label="Decrease audio level by 3 decibels"
+              title="Decrease audio level"
+            >−</button>
+            <output aria-label="Audio playback level">{formatGain(audioTake.gainDb)}</output>
+            <button
+              onclick={() => adjustAudioGain(3)}
+              disabled={controlsLocked || audioTake.gainDb >= 24}
+              aria-label="Increase audio level by 3 decibels"
+              title="Increase audio level"
+            >+</button>
+          </div>
           <button onclick={clearAudioTake} disabled={controlsLocked}>Clear</button>
         {:else}
           <span>No take · audio is temporary in this test build</span>
