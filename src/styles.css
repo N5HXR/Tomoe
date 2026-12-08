@@ -498,6 +498,31 @@ h1 {
   background: #70aa9c;
 }
 
+.audio-metronome-toggle {
+  min-height: 28px;
+  margin-top: 1px;
+  padding: 0 9px;
+  border: 1px solid #48534f;
+  border-radius: 7px;
+  color: #8e9893;
+  background: #252e2a;
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.audio-metronome-toggle.active {
+  border-color: #6a7d58;
+  color: #c8d7b6;
+  background: #2d3828;
+}
+
+.audio-metronome-toggle:disabled {
+  color: #626b67;
+  cursor: default;
+}
+
 .audio-input-status {
   display: flex;
   align-items: center;
@@ -677,6 +702,10 @@ h1 {
   font-size: clamp(5rem, 12vw, 9rem);
   font-weight: 500;
   line-height: 0.9;
+}
+
+.recording-overlay.count-in strong.word {
+  font-size: clamp(3rem, 8vw, 6rem);
 }
 
 .recording-overlay.count-in span {

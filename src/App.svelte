@@ -8,7 +8,7 @@
     waveformPeaks,
   } from './audio/audio-track';
   import { PartHistory } from './editing/part-history';
-  import { BrowserSynth, type SynthState } from './lib/synth';
+  import { BrowserSynth, PLAYBACK_LEAD_IN_MS, type SynthState } from './lib/synth';
   import { instrumentById } from './lib/instruments';
   import {
     MidiController,
@@ -94,7 +94,7 @@
   };
   let useMidiVelocity = true;
   let isCountingIn = false;
-  let countdownValue = 3;
+  let countdownValue: number | 'Ready' = 3;
   let isRecording = false;
   let isAudioRecording = false;
   let countInMode: 'midi' | 'audio' = 'midi';
@@ -116,6 +116,8 @@
   let audioInputState: 'idle' | 'connecting' | 'ready' | 'error' = 'idle';
   let audioInputMessage = 'Audio input not connected';
   let audioTakes: AudioTake[] = [];
+  let audioMetronomeEnabled = true;
+  let metronomeTimer: ReturnType<typeof setInterval> | null = null;
 
   $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
@@ -369,14 +371,14 @@
     playheadTick = playbackStartTick;
   }
 
-  function waitForCountInBeat(): Promise<void> {
+  function waitForCountInBeat(durationMs = 1000): Promise<void> {
     return new Promise((resolve) => {
       resolveCountInWait = resolve;
       countInTimer = setTimeout(() => {
         countInTimer = null;
         resolveCountInWait = null;
         resolve();
-      }, 1000);
+      }, durationMs);
     });
   }
 
@@ -452,9 +454,17 @@
     isCountingIn = true;
     const token = ++countInToken;
 
-    for (const value of [3, 2, 1]) {
+    const beatDurationMs = 60_000 / DEFAULT_BPM;
+    const countInStartedAt = performance.now();
+    const countInCues = ['Ready', 3, 2, 1] as const;
+    for (const [index, value] of countInCues.entries()) {
       countdownValue = value;
-      await waitForCountInBeat();
+      if (audioMetronomeEnabled) {
+        synth.scheduleMetronomeClick(synth.currentTime + 0.01, index === 0);
+      }
+      const targetTime = countInStartedAt + (index + 1) * beatDurationMs -
+        (index === countInCues.length - 1 ? PLAYBACK_LEAD_IN_MS : 0);
+      await waitForCountInBeat(Math.max(0, targetTime - performance.now()));
       if (token !== countInToken) return;
     }
 
@@ -474,6 +484,9 @@
       }
       isCountingIn = false;
       isAudioRecording = true;
+      if (audioMetronomeEnabled) {
+        startAudioMetronome(playbackStartTime, recordingStartTick);
+      }
       playheadTick = recordingStartTick;
       animationFrame = requestAnimationFrame(updatePlayhead);
     } catch (error) {
@@ -792,8 +805,31 @@
   }
 
   function stopScheduledPlayback() {
+    stopAudioMetronome();
     synth.stopSequence();
     midi.stopOutputSequence();
+  }
+
+  function startAudioMetronome(startTime: number, startTick: number) {
+    stopAudioMetronome();
+    const beatSeconds = 60 / DEFAULT_BPM;
+    let nextBeat = Math.floor(startTick / TICKS_PER_BEAT);
+    let nextTime = startTime;
+    const scheduleAhead = () => {
+      const horizon = synth.currentTime + 0.2;
+      while (nextTime < horizon) {
+        synth.scheduleMetronomeClick(nextTime, nextBeat % BEATS_PER_BAR === 0);
+        nextBeat += 1;
+        nextTime += beatSeconds;
+      }
+    };
+    scheduleAhead();
+    metronomeTimer = setInterval(scheduleAhead, 50);
+  }
+
+  function stopAudioMetronome() {
+    if (metronomeTimer) clearInterval(metronomeTimer);
+    metronomeTimer = null;
   }
 
   function releasePerformanceNotes() {
@@ -880,6 +916,7 @@
 
   onDestroy(() => {
     cancelCountIn();
+    stopAudioMetronome();
     if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     midi.disconnect();
     audioCapture.disconnect();
@@ -1093,6 +1130,14 @@
         <span class="audio-track-dot" aria-hidden="true"></span>
         <strong>Audio</strong>
       </div>
+      <button
+        class="audio-metronome-toggle"
+        class:active={audioMetronomeEnabled}
+        aria-pressed={audioMetronomeEnabled}
+        onclick={() => audioMetronomeEnabled = !audioMetronomeEnabled}
+        disabled={transportActive}
+        title="Play an accented metronome during the count-in and audio recording"
+      >Click {audioMetronomeEnabled ? 'on' : 'off'}</button>
       <div
         class="audio-input-status"
         class:ready={audioInputState === 'ready'}
@@ -1181,8 +1226,8 @@
     <div class="roll-stage">
       {#if isCountingIn}
         <div class="recording-overlay count-in" role="status" aria-live="assertive">
-          <strong>{countdownValue}</strong>
-          <span>{countInMode === 'audio' ? 'Audio recording starts…' : 'Recording starts…'}</span>
+          <strong class:word={typeof countdownValue === 'string'}>{countdownValue}</strong>
+          <span>{countInMode === 'audio' ? 'One measure count-in…' : 'Recording starts…'}</span>
         </div>
       {:else if isRecording || isAudioRecording}
         <div class="recording-overlay recording-now" role="status">
