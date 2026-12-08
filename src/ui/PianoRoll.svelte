@@ -39,8 +39,8 @@
   export let onHarmonyModeChange: (active: boolean, barIndex: number) => void;
   export let onPlaybackStartChange: (barIndex: number) => void;
 
-  const MIN_PITCH = 48;
-  const MAX_PITCH = 84;
+  const MIN_PITCH = 21; // A0
+  const MAX_PITCH = 108; // C8
   const MIN_ROW_HEIGHT = 24;
   const CELL_WIDTH = 18;
   const KEY_WIDTH = 84;
