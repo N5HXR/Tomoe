@@ -1,5 +1,12 @@
 import { isInstrumentId, type InstrumentId } from '../lib/instruments';
-import { BAR_TICKS, BEATS_PER_BAR, GRID_TICKS, type Note } from '../model/note';
+import { BAR_TICKS, TICKS_PER_BEAT, type Note } from '../model/note';
+import {
+  DEFAULT_SONG_SETTINGS,
+  GRID_DENOMINATORS,
+  METER_DENOMINATORS,
+  normalizeSongSettings,
+  type SongSettings,
+} from '../model/song';
 import {
   MAX_PARTS,
   cloneParts,
@@ -11,7 +18,7 @@ import {
 import { DEFAULT_BPM } from '../transport/schedule';
 
 export const TOMOE_PROJECT_FORMAT = 'tomoe-project';
-export const TOMOE_PROJECT_VERSION = 7;
+export const TOMOE_PROJECT_VERSION = 8;
 export const TOMOE_FILE_EXTENSION = '.tomoe.json';
 export const TOMOE_BUNDLE_EXTENSION = '.tomoe.zip';
 
@@ -33,12 +40,7 @@ export interface TomoeProject {
   format: typeof TOMOE_PROJECT_FORMAT;
   version: typeof TOMOE_PROJECT_VERSION;
   metadata: { name: string; createdAt: string; updatedAt: string };
-  song: {
-    beatsPerBar: number;
-    bpm: number;
-    grid: '1/16';
-    playbackEnd: 'last-occupied-bar';
-  };
+  song: SongSettings & { playbackEnd: 'last-occupied-bar' };
   parts: Part[];
   workspace: { activePartId: string };
   settings: { useMidiVelocity: boolean };
@@ -52,6 +54,13 @@ interface LegacyTrack {
   notes: Note[];
 }
 
+interface LegacySong {
+  beatsPerBar: number;
+  bpm: number;
+  grid: '1/16';
+  playbackEnd: 'last-occupied-bar';
+}
+
 interface LegacyProject {
   metadata: TomoeProject['metadata'];
   track: LegacyTrack;
@@ -61,16 +70,24 @@ interface LegacyProject {
 type LegacySavedPart = Omit<Part, 'midiOutput'>;
 
 interface LegacyPartsProject {
+  format: typeof TOMOE_PROJECT_FORMAT;
   metadata: TomoeProject['metadata'];
-  song: TomoeProject['song'];
+  song: LegacySong;
   parts: LegacySavedPart[];
   workspace: TomoeProject['workspace'];
   settings: TomoeProject['settings'];
 }
 
-interface Version6Project extends Omit<TomoeProject, 'version' | 'audio'> {
+interface Version6Project extends Omit<LegacyPartsProject, 'parts'> {
   version: 6;
+  parts: Part[];
   audio: { take: Omit<ProjectAudioTake, 'name'> | null };
+}
+
+interface Version7Project extends Omit<LegacyPartsProject, 'parts'> {
+  version: 7;
+  parts: Part[];
+  audio: { takes: ProjectAudioTake[] };
 }
 
 export interface ProjectContent {
@@ -79,6 +96,7 @@ export interface ProjectContent {
   activePartId: string;
   useMidiVelocity: boolean;
   audioTakes?: readonly ProjectAudioTake[];
+  song?: SongSettings;
   createdAt?: string;
 }
 
@@ -107,9 +125,7 @@ export function createProjectDocument(
       updatedAt: timestamp,
     },
     song: {
-      beatsPerBar: BEATS_PER_BAR,
-      bpm: DEFAULT_BPM,
-      grid: '1/16',
+      ...normalizeSongSettings(content.song ?? DEFAULT_SONG_SETTINGS),
       playbackEnd: 'last-occupied-bar',
     },
     parts,
@@ -137,7 +153,7 @@ export function parseProject(text: string): TomoeProject {
   if (value.version === 1 || value.version === 2) {
     validateMetadata(value.metadata);
     if (value.version === 1) validateLegacySongV1(value.song);
-    else validateSong(value.song);
+    else validateLegacySong(value.song);
     validateLegacyTrack(
       value.track,
       value.version === 1 ? 8 * BAR_TICKS : Number.MAX_SAFE_INTEGER,
@@ -148,7 +164,7 @@ export function parseProject(text: string): TomoeProject {
 
   if (value.version === 3 || value.version === 4 || value.version === 5) {
     validateMetadata(value.metadata);
-    validateSong(value.song);
+    validateLegacySong(value.song);
     validateParts(value.parts, value.version);
     if (value.version === 5) validateWorkspace(value.workspace, value.parts as Part[]);
     else validateLegacyWorkspace(value.workspace, value.parts as LegacySavedPart[]);
@@ -162,12 +178,22 @@ export function parseProject(text: string): TomoeProject {
 
   if (value.version === 6) {
     validateMetadata(value.metadata);
-    validateSong(value.song);
+    validateLegacySong(value.song);
     validateParts(value.parts, 6);
     validateWorkspace(value.workspace, value.parts as Part[]);
     validateSettings(value.settings);
     validateVersion6Audio(value.audio);
     return migrateVersion6(value as unknown as Version6Project);
+  }
+
+  if (value.version === 7) {
+    validateMetadata(value.metadata);
+    validateLegacySong(value.song);
+    validateParts(value.parts, 7);
+    validateWorkspace(value.workspace, value.parts as Part[]);
+    validateSettings(value.settings);
+    validateAudio(value.audio);
+    return migrateVersion7(value as unknown as Version7Project);
   }
 
   if (value.version !== TOMOE_PROJECT_VERSION) {
@@ -201,9 +227,7 @@ function migrateLegacy(legacy: LegacyProject): TomoeProject {
     version: TOMOE_PROJECT_VERSION,
     metadata: { ...legacy.metadata },
     song: {
-      beatsPerBar: BEATS_PER_BAR,
-      bpm: DEFAULT_BPM,
-      grid: '1/16',
+      ...DEFAULT_SONG_SETTINGS,
       playbackEnd: 'last-occupied-bar',
     },
     parts,
@@ -226,7 +250,7 @@ function migratePartsProject(
     format: TOMOE_PROJECT_FORMAT,
     version: TOMOE_PROJECT_VERSION,
     metadata: { ...project.metadata },
-    song: { ...project.song },
+    song: { ...DEFAULT_SONG_SETTINGS, playbackEnd: 'last-occupied-bar' },
     parts: fillSlots ? fillPartSlots(migrated) : migrated,
     workspace: { ...project.workspace },
     settings: { ...project.settings },
@@ -238,11 +262,21 @@ function migrateVersion6(project: Version6Project): TomoeProject {
   return {
     ...project,
     version: TOMOE_PROJECT_VERSION,
+    song: { ...DEFAULT_SONG_SETTINGS, playbackEnd: 'last-occupied-bar' },
     audio: {
       takes: project.audio.take
         ? [{ ...project.audio.take, name: 'Audio 1' }]
         : [],
     },
+  };
+}
+
+function migrateVersion7(project: Version7Project): TomoeProject {
+  return {
+    ...project,
+    version: TOMOE_PROJECT_VERSION,
+    song: { ...DEFAULT_SONG_SETTINGS, playbackEnd: 'last-occupied-bar' },
+    audio: { takes: project.audio.takes.map((take) => ({ ...take })) },
   };
 }
 
@@ -256,20 +290,32 @@ function validateMetadata(value: unknown): asserts value is TomoeProject['metada
 function validateSong(value: unknown): asserts value is TomoeProject['song'] {
   if (
     !isRecord(value) ||
-    value.beatsPerBar !== BEATS_PER_BAR ||
-    value.bpm !== DEFAULT_BPM ||
-    value.grid !== '1/16' ||
+    !isIntegerBetween(value.numerator, 1, 16) ||
+    !METER_DENOMINATORS.includes(value.denominator as never) ||
+    !GRID_DENOMINATORS.includes(value.gridDenominator as never) ||
+    (value.gridDenominator as number) < (value.denominator as number) ||
+    !isIntegerBetween(value.bpm, 30, 300) ||
     value.playbackEnd !== 'last-occupied-bar'
   ) {
     throw new Error('This project uses song settings that this Tomoe version cannot open.');
   }
 }
 
+function validateLegacySong(value: unknown): asserts value is LegacySong {
+  if (
+    !isRecord(value) ||
+    value.beatsPerBar !== 4 ||
+    value.bpm !== DEFAULT_BPM ||
+    value.grid !== '1/16' ||
+    value.playbackEnd !== 'last-occupied-bar'
+  ) throw new Error('This project uses song settings that this Tomoe version cannot open.');
+}
+
 function validateLegacySongV1(value: unknown) {
   if (
     !isRecord(value) ||
     value.bars !== 8 ||
-    value.beatsPerBar !== BEATS_PER_BAR ||
+    value.beatsPerBar !== 4 ||
     value.bpm !== DEFAULT_BPM ||
     value.grid !== '1/16'
   ) {
@@ -292,7 +338,7 @@ function validateLegacyTrack(value: unknown, maximumEnd: number): asserts value 
   validateNotes(value.notes, new Set(), maximumEnd);
 }
 
-function validateParts(value: unknown, version: 3 | 4 | 5 | 6 | 7): asserts value is Part[] {
+function validateParts(value: unknown, version: 3 | 4 | 5 | 6 | 7 | 8): asserts value is Part[] {
   const legacyVersion3 = version === 3;
   if (
     !Array.isArray(value) ||
@@ -377,22 +423,23 @@ function validateLegacyWorkspace(value: unknown, parts: readonly LegacySavedPart
 }
 
 function validateNotes(value: unknown[], ids: Set<string>, maximumEnd: number) {
+  const minimumSupportedTicks = TICKS_PER_BEAT / 8;
   for (const item of value) {
     if (!isRecord(item)) throw new Error('A saved note is invalid.');
     const id = asString(item.id, 'Note id');
     if (ids.has(id)) throw new Error('The project contains duplicate note ids.');
     ids.add(id);
     if (!isIntegerBetween(item.pitch, 0, 127)) throw new Error('A note pitch is invalid.');
-    if (!isIntegerBetween(item.start, 0, maximumEnd - GRID_TICKS)) {
+    if (!isIntegerBetween(item.start, 0, maximumEnd - minimumSupportedTicks)) {
       throw new Error('A note start is invalid.');
     }
-    if (!isIntegerBetween(item.duration, GRID_TICKS, maximumEnd)) {
+    if (!isIntegerBetween(item.duration, minimumSupportedTicks, maximumEnd)) {
       throw new Error('A note duration is invalid.');
     }
     const end = (item.start as number) + (item.duration as number);
     if (!Number.isSafeInteger(end) || end > maximumEnd) throw new Error('A note end is invalid.');
-    if ((item.start as number) % GRID_TICKS !== 0 || (item.duration as number) % GRID_TICKS !== 0) {
-      throw new Error('A note is not aligned to the saved sixteenth-note grid.');
+    if ((item.start as number) % minimumSupportedTicks !== 0 || (item.duration as number) % minimumSupportedTicks !== 0) {
+      throw new Error('A note is not aligned to a supported note grid.');
     }
     if (!isIntegerBetween(item.velocity, 1, 127)) throw new Error('A note velocity is invalid.');
   }

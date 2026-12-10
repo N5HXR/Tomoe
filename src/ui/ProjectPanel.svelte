@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Part } from '../model/part';
+  import type { SongSettings } from '../model/song';
   import { BrowserProjectStore } from '../persistence/browser-project-store';
   import { createProjectBundle, loadProjectFile } from '../persistence/project-bundle';
   import {
@@ -16,6 +17,7 @@
   export let parts: Part[];
   export let activePartId: string;
   export let useMidiVelocity: boolean;
+  export let song: SongSettings;
   export let audioTakes: ProjectAudioAsset[] = [];
   export let disabled = false;
   export let onLoad: (project: TomoeProject, audioBlobs: Map<string, Blob>) => void | Promise<void>;
@@ -94,6 +96,7 @@
       parts,
       activePartId,
       useMidiVelocity,
+      song,
       audioTakes: audioTakes.map(({ blob: _blob, ...take }) => take),
       createdAt,
     };

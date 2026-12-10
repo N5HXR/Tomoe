@@ -19,9 +19,10 @@ const pitchClass = (pitch: number) => ((pitch % 12) + 12) % 12;
 export function notesIntersectingBar(
   notes: readonly Note[],
   barIndex: number,
+  barTicks = BAR_TICKS,
 ): Note[] {
-  const start = Math.max(0, Math.floor(barIndex)) * BAR_TICKS;
-  const end = start + BAR_TICKS;
+  const start = Math.max(0, Math.floor(barIndex)) * barTicks;
+  const end = start + barTicks;
   return notes.filter(
     (note) => note.start < end && note.start + note.duration > start,
   );
@@ -67,9 +68,10 @@ export function harmonyFitForPitchClass(
 export function harmonyFitForBar(
   notes: readonly Note[],
   barIndex: number,
+  barTicks = BAR_TICKS,
 ): number[] {
   const pitchClasses = new Set(
-    notesIntersectingBar(notes, barIndex).map((note) => pitchClass(note.pitch)),
+    notesIntersectingBar(notes, barIndex, barTicks).map((note) => pitchClass(note.pitch)),
   );
   return Array.from({ length: 12 }, (_, candidate) =>
     harmonyFitForPitchClass(pitchClasses, candidate),

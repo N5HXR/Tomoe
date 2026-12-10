@@ -26,14 +26,22 @@
     type MidiStatus,
   } from './midi/midi-controller';
   import {
-    BAR_TICKS,
-    BEATS_PER_BAR,
-    GRID_TICKS,
-    TICKS_PER_BEAT,
-    occupiedBarCount,
     playbackEndTick,
     type Note,
   } from './model/note';
+  import {
+    DEFAULT_SONG_SETTINGS,
+    GRID_DENOMINATORS,
+    METER_DENOMINATORS,
+    barTicks,
+    beatTicks,
+    clampBpm,
+    gridLabel,
+    gridTicks,
+    normalizeSongSettings,
+    quarterNoteBpm,
+    type SongSettings,
+  } from './model/song';
   import {
     allPartNotes,
     cloneParts,
@@ -54,7 +62,6 @@
     TomoeProject,
   } from './persistence/project-file';
   import {
-    DEFAULT_BPM,
     buildPlaybackEvents,
     secondsToTicks,
     type PlaybackEvent,
@@ -127,6 +134,8 @@
   let audioMetronomeEnabled = true;
   let metronomeTimer: ReturnType<typeof setInterval> | null = null;
   let setupOpen = true;
+  let songSettings: SongSettings = { ...DEFAULT_SONG_SETTINGS };
+  let tempoDrag: { pointerId: number; startY: number; startBpm: number } | null = null;
   let newNoteVelocity = DEFAULT_DRAW_VELOCITY;
   let velocityKeyGesture: { partId: string; before: Note[] } | null = null;
   let heldVelocityKeys = new Set<string>();
@@ -140,6 +149,10 @@
   } | null = null;
 
   $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
+  $: barTickSize = barTicks(songSettings);
+  $: beatTickSize = beatTicks(songSettings);
+  $: gridTickSize = gridTicks(songSettings);
+  $: transportBpm = quarterNoteBpm(songSettings);
   $: controlsLocked = transportActive || isDuplicating;
   $: activePart = parts.find((part) => part.id === activePartId) ?? parts[0];
   $: settingsPart = parts.find((part) => part.id === settingsPartId) ?? null;
@@ -153,21 +166,21 @@
   $: allNotes = allPartNotes(parts);
   $: lastPlacedTick = findLastPlacedTick(allNotes);
   $: backgroundParts = parts.filter((part) => part.visible && part.id !== activePartId);
-  $: noteEndTick = playbackEndTick(allNotes);
+  $: noteEndTick = playbackEndTick(allNotes, barTickSize);
   $: takeEndTick = audioTakes.reduce(
     (latest, take) => Math.max(
       latest,
-      audioEndTick(take.startTick, take.durationSeconds, DEFAULT_BPM),
+      audioEndTick(take.startTick, take.durationSeconds, transportBpm),
     ),
     0,
   );
   $: songEndTick = Math.max(noteEndTick, takeEndTick);
-  $: songBars = songEndTick === 0 ? 0 : Math.ceil(songEndTick / BAR_TICKS);
-  $: playbackStartTick = playbackStartBar * BAR_TICKS;
+  $: songBars = songEndTick === 0 ? 0 : Math.ceil(songEndTick / barTickSize);
+  $: playbackStartTick = playbackStartBar * barTickSize;
   $: maximumPlaybackStartBar = Math.max(0, songBars - 1);
   $: if (!transportActive && playbackStartBar > maximumPlaybackStartBar) {
     playbackStartBar = maximumPlaybackStartBar;
-    playheadTick = playbackStartBar * BAR_TICKS;
+    playheadTick = playbackStartBar * barTickSize;
   }
 
   const midi = new MidiController({
@@ -308,6 +321,7 @@
     playbackStartBar = 0;
     playheadTick = 0;
     useMidiVelocity = project.settings.useMidiVelocity;
+    songSettings = normalizeSongSettings(project.song);
     if (state === 'ready') {
       synth.configureParts(parts, activePartId);
       audioTakes = await Promise.all(audioTakes.map((take) =>
@@ -342,20 +356,19 @@
   }
 
   function formatPosition(tick: number) {
-    const barTicks = TICKS_PER_BEAT * BEATS_PER_BAR;
-    const bar = Math.floor(tick / barTicks);
-    const tickInBar = tick - bar * barTicks;
-    const beat = Math.min(3, Math.floor(tickInBar / TICKS_PER_BEAT));
-    const tickInBeat = tickInBar - beat * TICKS_PER_BEAT;
-    const sixteenth = Math.min(3, Math.floor(tickInBeat / GRID_TICKS));
-    return `${bar + 1}.${beat + 1}.${sixteenth + 1}`;
+    const bar = Math.floor(tick / barTickSize);
+    const tickInBar = tick - bar * barTickSize;
+    const beat = Math.min(songSettings.numerator - 1, Math.floor(tickInBar / beatTickSize));
+    const tickInBeat = tickInBar - beat * beatTickSize;
+    const division = Math.floor(tickInBeat / gridTickSize);
+    return `${bar + 1}.${beat + 1}.${division + 1}`;
   }
 
   function updatePlayhead() {
     if (!isPlaying && !isRecording && !isAudioRecording) return;
 
     const elapsedSeconds = Math.max(0, synth.currentTime - playbackStartTime);
-    const elapsedTick = secondsToTicks(elapsedSeconds, DEFAULT_BPM);
+    const elapsedTick = secondsToTicks(elapsedSeconds, transportBpm);
     const recording = isRecording || isAudioRecording;
     const absoluteTick = (recording ? recordingStartTick : playbackStartTick) + elapsedTick;
     if (!recording && absoluteTick >= transportEndTick) {
@@ -376,7 +389,7 @@
     try {
       transportEndTick = songEndTick;
       playbackStartTime = await schedulePlayback(
-        buildPlaybackEvents(parts, DEFAULT_BPM, playbackStartTick),
+        buildPlaybackEvents(parts, transportBpm, playbackStartTick),
         playbackStartTick,
       );
       playheadTick = playbackStartTick;
@@ -436,15 +449,19 @@
     isCountingIn = true;
     const token = ++countInToken;
 
-    for (const value of [3, 2, 1]) {
+    const countInBeatMs = 60_000 / songSettings.bpm;
+    for (const value of Array.from(
+      { length: songSettings.numerator },
+      (_, index) => songSettings.numerator - index,
+    )) {
       countdownValue = value;
-      await waitForCountInBeat();
+      await waitForCountInBeat(countInBeatMs);
       if (token !== countInToken) return;
     }
 
     try {
       playbackStartTime = await schedulePlayback(
-        buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        buildPlaybackEvents(parts, transportBpm, recordingStartTick),
         recordingStartTick,
       );
       if (token !== countInToken) {
@@ -480,9 +497,12 @@
     isCountingIn = true;
     const token = ++countInToken;
 
-    const beatDurationMs = 60_000 / DEFAULT_BPM;
+    const beatDurationMs = 60_000 / songSettings.bpm;
     const countInStartedAt = performance.now();
-    const countInCues = ['Ready', 3, 2, 1] as const;
+    const countInCues: Array<number | 'Ready'> = Array.from(
+      { length: songSettings.numerator },
+      (_, index) => index === 0 ? 'Ready' : songSettings.numerator - index,
+    );
     for (const [index, value] of countInCues.entries()) {
       countdownValue = value;
       if (audioMetronomeEnabled) {
@@ -499,7 +519,7 @@
       audioCapture.start();
       captureStarted = true;
       playbackStartTime = await schedulePlayback(
-        buildPlaybackEvents(parts, DEFAULT_BPM, recordingStartTick),
+        buildPlaybackEvents(parts, transportBpm, recordingStartTick),
         recordingStartTick,
         true,
       );
@@ -539,8 +559,9 @@
     const completed = finishRecordedNote(
       pending,
       releaseSeconds,
-      DEFAULT_BPM,
+      transportBpm,
       recordingStartTick,
+      gridTickSize,
     );
     if (!completed) return;
     if (findNoteCollision([...recordingBaseNotes, ...recordedNotes], completed)) return;
@@ -752,7 +773,7 @@
     if (selectedIds.length === 0 || isDuplicating) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    if (target.closest('button, input, select, textarea, canvas.grid, canvas.ruler, [role="dialog"]')) {
+    if (target.closest('button, input, select, textarea, canvas.grid, canvas.ruler, .meter-settings, [role="dialog"]')) {
       return;
     }
     clearSelection();
@@ -825,7 +846,7 @@
             take.startTick,
             take.durationSeconds,
             timelineStartTick,
-            DEFAULT_BPM,
+            transportBpm,
           );
           if (window) {
             synth.scheduleAudio(
@@ -853,13 +874,13 @@
 
   function startAudioMetronome(startTime: number, startTick: number) {
     stopAudioMetronome();
-    const beatSeconds = 60 / DEFAULT_BPM;
-    let nextBeat = Math.floor(startTick / TICKS_PER_BEAT);
+    const beatSeconds = 60 / songSettings.bpm;
+    let nextBeat = Math.floor(startTick / beatTickSize);
     let nextTime = startTime;
     const scheduleAhead = () => {
       const horizon = synth.currentTime + 0.2;
       while (nextTime < horizon) {
-        synth.scheduleMetronomeClick(nextTime, nextBeat % BEATS_PER_BAR === 0);
+        synth.scheduleMetronomeClick(nextTime, nextBeat % songSettings.numerator === 0);
         nextBeat += 1;
         nextTime += beatSeconds;
       }
@@ -885,7 +906,7 @@
       Math.min(maximumPlaybackStartBar, Math.floor(barIndex)),
     );
     playbackStartBar = normalizedBar;
-    playheadTick = normalizedBar * BAR_TICKS;
+    playheadTick = normalizedBar * barTickSize;
   }
 
   function undo() {
@@ -963,6 +984,39 @@
     if (gesture.selectedIds.length === 0) return;
     const after = parts.find((part) => part.id === gesture.partId)?.notes ?? gesture.before;
     parts = history.commit(parts, gesture.partId, gesture.before, after);
+  }
+
+  function updateMeter(field: 'numerator' | 'denominator' | 'gridDenominator', event: Event) {
+    if (controlsLocked) return;
+    const value = Number((event.currentTarget as HTMLSelectElement).value);
+    const next = normalizeSongSettings({ ...songSettings, [field]: value });
+    songSettings = next;
+    playheadTick = playbackStartBar * barTicks(next);
+  }
+
+  function beginTempoDrag(event: PointerEvent) {
+    if (event.button !== 0 || controlsLocked) return;
+    event.preventDefault();
+    tempoDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startBpm: songSettings.bpm,
+    };
+    (event.currentTarget as HTMLButtonElement).setPointerCapture(event.pointerId);
+  }
+
+  function updateTempoDrag(event: PointerEvent) {
+    if (!tempoDrag || tempoDrag.pointerId !== event.pointerId) return;
+    const pixelsPerStep = event.shiftKey ? 7 : 2;
+    const delta = Math.round((tempoDrag.startY - event.clientY) / pixelsPerStep);
+    songSettings = { ...songSettings, bpm: clampBpm(tempoDrag.startBpm + delta) };
+  }
+
+  function finishTempoDrag(event: PointerEvent) {
+    if (!tempoDrag || tempoDrag.pointerId !== event.pointerId) return;
+    tempoDrag = null;
+    const control = event.currentTarget as HTMLButtonElement;
+    if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
   }
 
   function redo() {
@@ -1108,8 +1162,42 @@
 
         <div class="song-facts" aria-label="Song settings">
           <span>{songBars === 0 ? 'Open length' : `${songBars} ${songBars === 1 ? 'bar' : 'bars'}`}</span>
-          <span>4/4</span>
-          <span>120 BPM</span>
+          <details class="meter-settings">
+            <summary title="Change meter and minimum note duration">{songSettings.numerator}/{songSettings.denominator}</summary>
+            <div class="meter-popover">
+              <label>Beats
+                <select value={songSettings.numerator} onchange={(event) => updateMeter('numerator', event)} disabled={controlsLocked}>
+                  {#each Array.from({ length: 16 }, (_, index) => index + 1) as value}
+                    <option {value}>{value}</option>
+                  {/each}
+                </select>
+              </label>
+              <label>Beat note
+                <select value={songSettings.denominator} onchange={(event) => updateMeter('denominator', event)} disabled={controlsLocked}>
+                  {#each METER_DENOMINATORS as value}
+                    <option {value}>1/{value}</option>
+                  {/each}
+                </select>
+              </label>
+              <label>Minimum note
+                <select value={songSettings.gridDenominator} onchange={(event) => updateMeter('gridDenominator', event)} disabled={controlsLocked}>
+                  {#each GRID_DENOMINATORS.filter((value) => value >= songSettings.denominator) as value}
+                    <option {value}>1/{value}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+          </details>
+          <button
+            class="tempo-control"
+            class:active={tempoDrag !== null}
+            disabled={controlsLocked}
+            title={`Tempo counts 1/${songSettings.denominator} beats · Drag vertically to change · Shift-drag for fine control`}
+            onpointerdown={beginTempoDrag}
+            onpointermove={updateTempoDrag}
+            onpointerup={finishTempoDrag}
+            onpointercancel={finishTempoDrag}
+          >{songSettings.bpm} BPM <span aria-hidden="true">↕</span></button>
         </div>
       </div>
 
@@ -1121,6 +1209,7 @@
               {parts}
               {activePartId}
               {useMidiVelocity}
+              song={songSettings}
               audioTakes={projectAudioAssets(audioTakes)}
               disabled={controlsLocked}
               onLoad={loadProject}
@@ -1355,7 +1444,7 @@
                     {/each}
                   </div>
                   <span>
-                    measure {Math.floor(take.startTick / BAR_TICKS) + 1}
+                    measure {Math.floor(take.startTick / barTickSize) + 1}
                     · {take.durationSeconds.toFixed(1)}s
                   </span>
                 </div>
@@ -1408,6 +1497,9 @@
         activeColor={activePart.color}
         {selectedIds}
         {newNoteVelocity}
+        {barTickSize}
+        {beatTickSize}
+        {gridTickSize}
         {duplicateRequest}
         {lastPlacedTick}
         {playbackStartBar}
@@ -1429,7 +1521,7 @@
 
     <footer>
       <span>{allNotes.length} {allNotes.length === 1 ? 'note' : 'notes'} · {activeNotes.length} in {activePart.name}</span>
-      <span>{isHarmonyActive ? `Harmony lens · measure ${harmonyBarIndex + 1}` : 'Sixteenth-note grid'}</span>
+      <span>{isHarmonyActive ? `Harmony lens · measure ${harmonyBarIndex + 1}` : `${gridLabel(songSettings)} grid`}</span>
       <span>{isAudioRecording ? 'Recording audio input' : isRecording ? 'Recording MIDI' : isCountingIn ? 'Get ready…' : isDuplicating ? 'Duplicate: move, then click · Esc to cancel' : isHarmonyActive ? 'Green fits · gold adds tension · red clashes' : selectedIds.length > 1 ? `${selectedIds.length} notes selected` : selectedIds.length === 1 ? 'Note selected' : 'Ready for a note'}</span>
     </footer>
   </section>

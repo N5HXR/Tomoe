@@ -17,13 +17,14 @@ export function finishRecordedNote(
   releaseSeconds: number,
   bpm = DEFAULT_BPM,
   recordingStartTick = 0,
+  gridTicks = GRID_TICKS,
 ): Note | null {
   const normalizedStartTick = Math.max(0, recordingStartTick);
   const rawStart = normalizedStartTick + secondsToTicks(Math.max(0, pending.onsetSeconds), bpm);
-  const start = Math.max(0, snapTick(rawStart));
+  const start = Math.max(0, snapTick(rawStart, gridTicks));
   const rawEnd = normalizedStartTick + secondsToTicks(Math.max(0, releaseSeconds), bpm);
-  const snappedEnd = Math.max(0, snapTick(rawEnd));
-  const end = Math.max(start + GRID_TICKS, snappedEnd);
+  const snappedEnd = Math.max(0, snapTick(rawEnd, gridTicks));
+  const end = Math.max(start + gridTicks, snappedEnd);
 
   return {
     id: pending.id,

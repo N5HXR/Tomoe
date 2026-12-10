@@ -26,6 +26,7 @@ export function moveSelectedNotes(
   pitchDelta: number,
   minimumPitch: number,
   maximumPitch: number,
+  gridTicks?: number,
 ): Note[] | null {
   const selected = new Set(selectedIds);
   const moving = notes.filter((note) => selected.has(note.id));
@@ -34,7 +35,7 @@ export function moveSelectedNotes(
   const earliestStart = Math.min(...moving.map((note) => note.start));
   const lowestPitch = Math.min(...moving.map((note) => note.pitch));
   const highestPitch = Math.max(...moving.map((note) => note.pitch));
-  const boundedTickDelta = Math.max(-earliestStart, snapTick(tickDelta));
+  const boundedTickDelta = Math.max(-earliestStart, snapTick(tickDelta, gridTicks));
   const boundedPitchDelta = clamp(
     Math.round(pitchDelta),
     minimumPitch - lowestPitch,

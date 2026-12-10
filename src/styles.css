@@ -158,13 +158,85 @@ h1 {
   margin-left: auto;
 }
 
-.song-facts span {
+.song-facts > span,
+.song-facts > button,
+.meter-settings > summary {
   padding: 5px 9px;
   border: 1px solid #3a413a;
   border-radius: 999px;
   color: #969b94;
+  background: transparent;
   font-size: 0.73rem;
   font-weight: 650;
+}
+
+.song-facts > button,
+.meter-settings > summary {
+  cursor: ns-resize;
+  user-select: none;
+}
+
+.meter-settings {
+  position: relative;
+}
+
+.meter-settings > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.meter-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.meter-settings[open] > summary,
+.song-facts > button.active {
+  border-color: #8a6a48;
+  color: #eadcc7;
+  background: #302d27;
+}
+
+.meter-popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 9px);
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #4a5149;
+  border-radius: 12px;
+  background: #202620;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.meter-popover label {
+  display: grid;
+  gap: 5px;
+  color: #8f968e;
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.meter-popover select {
+  min-height: 31px;
+  padding: 0 25px 0 8px;
+  border: 1px solid #4a5149;
+  border-radius: 8px;
+  color: #e2ddd1;
+  background: #292f29;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.song-facts > .tempo-control {
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.tempo-control span {
+  color: #b98958;
 }
 
 .status-line {

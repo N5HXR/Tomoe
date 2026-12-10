@@ -5,9 +5,6 @@
     moveSelectedNotes,
   } from '../editing/note-selection';
   import {
-    BAR_TICKS,
-    BEATS_PER_BAR,
-    GRID_TICKS,
     INITIAL_VISIBLE_BARS,
     createNote,
     replaceNote,
@@ -26,6 +23,9 @@
   export let activeColor: string;
   export let selectedIds: string[];
   export let newNoteVelocity: number;
+  export let barTickSize: number;
+  export let beatTickSize: number;
+  export let gridTickSize: number;
   export let duplicateRequest = 0;
   export let lastPlacedTick: number | null = null;
   export let playbackStartBar = 0;
@@ -117,12 +117,12 @@
   let height = PITCH_ROWS * rowHeight;
   let wasPlaying = false;
   let timelineBars = INITIAL_VISIBLE_BARS;
-  let gridColumns = timelineBars * BEATS_PER_BAR * 4;
+  let gridColumns = timelineBars * (barTickSize / gridTickSize);
   let timelineWidth = gridColumns * CELL_WIDTH;
   let width = KEY_WIDTH + timelineWidth;
 
-  $: timelineBars = visibleBarCount(timelineNotes, isPlaying ? playheadTick : 0);
-  $: gridColumns = timelineBars * BEATS_PER_BAR * 4;
+  $: timelineBars = visibleBarCount(timelineNotes, isPlaying ? playheadTick : 0, barTickSize);
+  $: gridColumns = timelineBars * (barTickSize / gridTickSize);
   $: timelineWidth = gridColumns * CELL_WIDTH;
   $: width = KEY_WIDTH + timelineWidth;
   $: height = PITCH_ROWS * rowHeight;
@@ -160,9 +160,9 @@
   }
 
   const noteRect = (note: Note) => ({
-    x: (note.start / GRID_TICKS) * CELL_WIDTH,
+    x: (note.start / gridTickSize) * CELL_WIDTH,
     y: (MAX_PITCH - note.pitch) * rowHeight + 2,
-    width: (note.duration / GRID_TICKS) * CELL_WIDTH - 2,
+    width: (note.duration / gridTickSize) * CELL_WIDTH - 2,
     height: rowHeight - 4,
   });
 
@@ -176,10 +176,10 @@
     context.fillRect(0, 0, timelineWidth, height);
 
     const harmonyFit = harmonyActive
-      ? harmonyFitForBar(timelineNotes, harmonyBarIndex)
+      ? harmonyFitForBar(timelineNotes, harmonyBarIndex, barTickSize)
       : null;
-    const harmonyX = harmonyBarIndex * (BAR_TICKS / GRID_TICKS) * CELL_WIDTH;
-    const harmonyWidth = (BAR_TICKS / GRID_TICKS) * CELL_WIDTH;
+    const harmonyX = harmonyBarIndex * (barTickSize / gridTickSize) * CELL_WIDTH;
+    const harmonyWidth = (barTickSize / gridTickSize) * CELL_WIDTH;
 
     for (let pitch = MAX_PITCH; pitch >= MIN_PITCH; pitch -= 1) {
       const row = MAX_PITCH - pitch;
@@ -206,8 +206,9 @@
 
     for (let column = 0; column <= gridColumns; column += 1) {
       const x = column * CELL_WIDTH + 0.5;
-      const isBar = column % (BEATS_PER_BAR * 4) === 0;
-      const isBeat = column % 4 === 0;
+      const tick = column * gridTickSize;
+      const isBar = tick % barTickSize === 0;
+      const isBeat = tick % beatTickSize === 0;
       context.strokeStyle = isBar ? '#6c6657' : isBeat ? '#454b43' : '#30352f';
       context.lineWidth = isBar ? 1.5 : 1;
       context.beginPath();
@@ -217,7 +218,7 @@
     }
 
     if (playbackStartBar > 0) {
-      const cueX = playbackStartBar * (BAR_TICKS / GRID_TICKS) * CELL_WIDTH + 0.5;
+      const cueX = playbackStartBar * (barTickSize / gridTickSize) * CELL_WIDTH + 0.5;
       context.save();
       context.strokeStyle = 'rgba(224, 176, 105, 0.78)';
       context.lineWidth = 2;
@@ -399,7 +400,7 @@
     height: number,
     offset = 0,
   ) {
-    const x = offset + (playheadTick / GRID_TICKS) * CELL_WIDTH + 0.5;
+    const x = offset + (playheadTick / gridTickSize) * CELL_WIDTH + 0.5;
     context.strokeStyle = '#f0bd73';
     context.lineWidth = 2;
     context.beginPath();
@@ -419,7 +420,7 @@
     context.fillRect(0, 0, KEY_WIDTH, RULER_HEIGHT);
 
     for (let bar = 0; bar <= timelineBars; bar += 1) {
-      const x = KEY_WIDTH + bar * BEATS_PER_BAR * 4 * CELL_WIDTH + 0.5;
+      const x = KEY_WIDTH + bar * (barTickSize / gridTickSize) * CELL_WIDTH + 0.5;
       context.strokeStyle = '#6c6657';
       context.lineWidth = 1.5;
       context.beginPath();
@@ -437,7 +438,7 @@
     }
 
     if (playbackStartBar > 0) {
-      const cueX = KEY_WIDTH + playbackStartBar * BEATS_PER_BAR * 4 * CELL_WIDTH;
+      const cueX = KEY_WIDTH + playbackStartBar * (barTickSize / gridTickSize) * CELL_WIDTH;
       context.save();
       context.fillStyle = '#e0b069';
       context.beginPath();
@@ -476,7 +477,7 @@
     void redrawAfterResize();
     if (scroller) {
       if (isPlaying) {
-        const playheadX = KEY_WIDTH + (playheadTick / GRID_TICKS) * CELL_WIDTH;
+        const playheadX = KEY_WIDTH + (playheadTick / gridTickSize) * CELL_WIDTH;
         const rightEdge = scroller.scrollLeft + scroller.clientWidth - 120;
         if (playheadX > rightEdge) {
           scroller.scrollLeft = Math.min(
@@ -487,7 +488,7 @@
           scroller.scrollLeft = Math.max(0, playheadX - KEY_WIDTH - 24);
         }
       } else if (wasPlaying) {
-        const cueX = KEY_WIDTH + playbackStartBar * BEATS_PER_BAR * 4 * CELL_WIDTH;
+        const cueX = KEY_WIDTH + playbackStartBar * (barTickSize / gridTickSize) * CELL_WIDTH;
         scroller.scrollLeft = Math.max(0, cueX - KEY_WIDTH - 24);
       }
       wasPlaying = isPlaying;
@@ -572,11 +573,11 @@
   }
 
   function fallbackHarmonyBar() {
-    return lastPlacedTick === null ? 0 : Math.max(0, Math.floor(lastPlacedTick / BAR_TICKS));
+    return lastPlacedTick === null ? 0 : Math.max(0, Math.floor(lastPlacedTick / barTickSize));
   }
 
   function pointerHarmonyBar(x: number) {
-    const barWidth = (BAR_TICKS / GRID_TICKS) * CELL_WIDTH;
+    const barWidth = (barTickSize / gridTickSize) * CELL_WIDTH;
     return Math.max(0, Math.min(timelineBars - 1, Math.floor(x / barWidth)));
   }
 
@@ -633,7 +634,7 @@
       event.button !== 0 || disabled || isPlaying || duplicateState ||
       event.offsetX < KEY_WIDTH
     ) return;
-    const barWidth = BEATS_PER_BAR * 4 * CELL_WIDTH;
+    const barWidth = (barTickSize / gridTickSize) * CELL_WIDTH;
     onPlaybackStartChange(
       Math.max(0, Math.min(timelineBars - 1, Math.floor((event.offsetX - KEY_WIDTH) / barWidth))),
     );
@@ -801,12 +802,12 @@
     }
 
     const pitch = pointerToPitch(event.offsetY);
-    const rawTick = (event.offsetX / CELL_WIDTH) * GRID_TICKS;
+    const rawTick = (event.offsetX / CELL_WIDTH) * gridTickSize;
     const defaultNote = {
-      ...createNote(crypto.randomUUID(), pitch, rawTick),
+      ...createNote(crypto.randomUUID(), pitch, rawTick, gridTickSize),
       velocity: newNoteVelocity,
     };
-    const minimumNote = setNoteEnd(defaultNote, defaultNote.start + GRID_TICKS);
+    const minimumNote = setNoteEnd(defaultNote, defaultNote.start + gridTickSize, gridTickSize);
     const minimumCollision = findNoteCollision(notes, minimumNote);
     if (minimumCollision) {
       onSelect([minimumCollision.id]);
@@ -837,7 +838,7 @@
     if (harmonyActive) setHarmonyBar(pointerHarmonyBar(event.offsetX));
     if (duplicateState) {
       const tickDelta =
-        ((event.offsetX - duplicateState.anchorX) / CELL_WIDTH) * GRID_TICKS;
+        ((event.offsetX - duplicateState.anchorX) / CELL_WIDTH) * gridTickSize;
       const pitchDelta = Math.round(
         (duplicateState.anchorY - event.offsetY) / rowHeight,
       );
@@ -848,6 +849,7 @@
         pitchDelta,
         MIN_PITCH,
         MAX_PITCH,
+        gridTickSize,
       );
       duplicateState.validPlacement = moved !== null;
       canvas.style.cursor = moved ? 'copy' : 'not-allowed';
@@ -870,8 +872,8 @@
       if (!creationDrag.hasDragged) return;
 
       const pointerTick =
-        (event.offsetX / CELL_WIDTH) * GRID_TICKS;
-      const changed = setNoteEnd(creationDrag.defaultNote, pointerTick);
+        (event.offsetX / CELL_WIDTH) * gridTickSize;
+      const changed = setNoteEnd(creationDrag.defaultNote, pointerTick, gridTickSize);
       if (findNoteCollision(creationDrag.beforeNotes, changed)) return;
       creationDrag.previewNotes = [...creationDrag.beforeNotes, changed];
       onNotesChange(creationDrag.previewNotes);
@@ -902,14 +904,14 @@
       return;
     }
 
-    const tickDelta = ((event.offsetX - drag.startX) / CELL_WIDTH) * GRID_TICKS;
+    const tickDelta = ((event.offsetX - drag.startX) / CELL_WIDTH) * gridTickSize;
     const pitchDelta = Math.round((drag.startY - event.offsetY) / rowHeight);
     let changed: Note;
 
     if (drag.mode === 'resize-left') {
-      changed = resizeNoteLeft(drag.original, tickDelta);
+      changed = resizeNoteLeft(drag.original, tickDelta, gridTickSize);
     } else if (drag.mode === 'resize-right') {
-      changed = resizeNoteRight(drag.original, tickDelta);
+      changed = resizeNoteRight(drag.original, tickDelta, gridTickSize);
     } else {
       const moved = moveSelectedNotes(
         drag.beforeNotes,
@@ -918,6 +920,7 @@
         pitchDelta,
         MIN_PITCH,
         MAX_PITCH,
+        gridTickSize,
       );
       if (!moved) return;
       drag.previewNotes = moved;

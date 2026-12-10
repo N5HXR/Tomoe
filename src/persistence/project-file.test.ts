@@ -16,6 +16,13 @@ const note = {
   velocity: 91,
 };
 
+const legacySong = {
+  beatsPerBar: 4,
+  bpm: 120,
+  grid: '1/16' as const,
+  playbackEnd: 'last-occupied-bar' as const,
+};
+
 const content = () => {
   const parts = createInitialParts('electric-piano', [note]);
   parts[0].visible = false;
@@ -31,7 +38,7 @@ describe('Tomoe project files', () => {
   it('round-trips readable versioned parts and workspace decisions', () => {
     const document = createProjectDocument(content(), new Date('2026-12-08T01:02:03Z'));
     const text = serializeProject(document);
-    expect(text).toContain('\n  "version": 7');
+    expect(text).toContain('\n  "version": 8');
     expect(parseProject(text)).toEqual(document);
     expect(document.parts[0].visible).toBe(false);
     expect(document.workspace.activePartId).toBe('part-electric-piano');
@@ -46,10 +53,24 @@ describe('Tomoe project files', () => {
     expect(document.metadata.updatedAt).toBe('2026-12-08T01:02:03.000Z');
   });
 
+  it('round-trips tempo, meter, and minimum note duration', () => {
+    const document = createProjectDocument({
+      ...content(),
+      song: { numerator: 7, denominator: 8, gridDenominator: 32, bpm: 84 },
+    });
+    expect(parseProject(serializeProject(document)).song).toEqual({
+      numerator: 7,
+      denominator: 8,
+      gridDenominator: 32,
+      bpm: 84,
+      playbackEnd: 'last-occupied-bar',
+    });
+  });
+
   it('rejects unsupported versions, unsafe bounds, and same-part overlap', () => {
     const document = createProjectDocument(content());
-    expect(() => parseProject(JSON.stringify({ ...document, version: 8 }))).toThrow(
-      'version 8 is not supported',
+    expect(() => parseProject(JSON.stringify({ ...document, version: 9 }))).toThrow(
+      'version 9 is not supported',
     );
     document.parts[1].notes[0].duration = Number.MAX_SAFE_INTEGER;
     expect(() => parseProject(JSON.stringify(document))).toThrow('end is invalid');
@@ -82,7 +103,7 @@ describe('Tomoe project files', () => {
       settings: { useMidiVelocity: true },
     };
     const migrated = parseProject(JSON.stringify(legacy));
-    expect(migrated.version).toBe(7);
+    expect(migrated.version).toBe(8);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.find((part) => part.instrumentId === 'warm-pad')?.notes).toEqual([note]);
     expect(migrated.workspace.activePartId).toBe('part-warm-pad');
@@ -94,9 +115,10 @@ describe('Tomoe project files', () => {
     const migrated = parseProject(JSON.stringify({
       ...document,
       version: 3,
+      song: legacySong,
       parts: legacyParts,
     }));
-    expect(migrated.version).toBe(7);
+    expect(migrated.version).toBe(8);
     expect(migrated.parts).toHaveLength(8);
     expect(migrated.parts.slice(3).every((part) => part.instrumentId === null)).toBe(true);
   });
@@ -136,16 +158,18 @@ describe('Tomoe project files', () => {
 
     const version4 = JSON.parse(serializeProject(createProjectDocument(content())));
     version4.version = 4;
+    version4.song = legacySong;
     for (const part of version4.parts) delete part.midiOutput;
     const migrated = parseProject(JSON.stringify(version4));
-    expect(migrated.version).toBe(7);
+    expect(migrated.version).toBe(8);
     expect(migrated.parts.every((part) => part.midiOutput === null)).toBe(true);
 
     const version5 = JSON.parse(serializeProject(saved));
     version5.version = 5;
+    version5.song = legacySong;
     delete version5.audio;
     const migratedVersion5 = parseProject(JSON.stringify(version5));
-    expect(migratedVersion5.version).toBe(7);
+    expect(migratedVersion5.version).toBe(8);
     expect(migratedVersion5.audio.takes).toEqual([]);
     expect(migratedVersion5.parts[3].midiOutput).toEqual(external.parts[3].midiOutput);
 
@@ -185,6 +209,7 @@ describe('Tomoe project files', () => {
     const version6 = {
       ...document,
       version: 6,
+      song: legacySong,
       audio: {
         take: {
           assetId: 'take-1',
@@ -199,5 +224,22 @@ describe('Tomoe project files', () => {
     expect(parseProject(JSON.stringify(version6)).audio.takes).toEqual([
       expect.objectContaining({ assetId: 'take-1', name: 'Audio 1' }),
     ]);
+  });
+
+  it('opens version 7 browser saves with the original fixed song settings', () => {
+    const document = createProjectDocument(content());
+    const migrated = parseProject(JSON.stringify({
+      ...document,
+      version: 7,
+      song: legacySong,
+    }));
+    expect(migrated.version).toBe(8);
+    expect(migrated.song).toEqual({
+      numerator: 4,
+      denominator: 4,
+      gridDenominator: 16,
+      bpm: 120,
+      playbackEnd: 'last-occupied-bar',
+    });
   });
 });

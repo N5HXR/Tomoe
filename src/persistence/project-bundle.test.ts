@@ -67,6 +67,12 @@ describe('Tomoe project bundles', () => {
     const version6 = {
       ...current,
       version: 6,
+      song: {
+        beatsPerBar: 4,
+        bpm: 120,
+        grid: '1/16',
+        playbackEnd: 'last-occupied-bar',
+      },
       audio: { take: Object.fromEntries(
         Object.entries(original).filter(([key]) => key !== 'name'),
       ) },

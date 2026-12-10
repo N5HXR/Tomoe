@@ -18,41 +18,43 @@ export interface Note {
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.min(maximum, Math.max(minimum, value));
 
-export const snapTick = (tick: number) => Math.round(tick / GRID_TICKS) * GRID_TICKS;
+export const snapTick = (tick: number, gridTicks = GRID_TICKS) =>
+  Math.round(tick / gridTicks) * gridTicks;
 
-export const floorTick = (tick: number) => Math.floor(tick / GRID_TICKS) * GRID_TICKS;
+export const floorTick = (tick: number, gridTicks = GRID_TICKS) =>
+  Math.floor(tick / gridTicks) * gridTicks;
 
-export function createNote(id: string, pitch: number, start: number): Note {
+export function createNote(id: string, pitch: number, start: number, gridTicks = GRID_TICKS): Note {
   return {
     id,
     pitch: clamp(Math.round(pitch), 0, 127),
-    start: Math.max(0, floorTick(start)),
-    duration: DEFAULT_NOTE_DURATION,
+    start: Math.max(0, floorTick(start, gridTicks)),
+    duration: Math.max(DEFAULT_NOTE_DURATION, gridTicks),
     velocity: DEFAULT_VELOCITY,
   };
 }
 
-export function setNoteEnd(note: Note, endTick: number): Note {
+export function setNoteEnd(note: Note, endTick: number, gridTicks = GRID_TICKS): Note {
   return {
     ...note,
-    duration: Math.max(GRID_TICKS, snapTick(endTick) - note.start),
+    duration: Math.max(gridTicks, snapTick(endTick, gridTicks) - note.start),
   };
 }
 
-export function moveNote(note: Note, tickDelta: number, pitchDelta: number): Note {
+export function moveNote(note: Note, tickDelta: number, pitchDelta: number, gridTicks = GRID_TICKS): Note {
   return {
     ...note,
-    start: Math.max(0, note.start + snapTick(tickDelta)),
+    start: Math.max(0, note.start + snapTick(tickDelta, gridTicks)),
     pitch: clamp(note.pitch + Math.round(pitchDelta), 0, 127),
   };
 }
 
-export function resizeNoteLeft(note: Note, tickDelta: number): Note {
+export function resizeNoteLeft(note: Note, tickDelta: number, gridTicks = GRID_TICKS): Note {
   const end = note.start + note.duration;
   const start = clamp(
-    note.start + snapTick(tickDelta),
+    note.start + snapTick(tickDelta, gridTicks),
     0,
-    end - GRID_TICKS,
+    end - gridTicks,
   );
 
   return {
@@ -62,10 +64,10 @@ export function resizeNoteLeft(note: Note, tickDelta: number): Note {
   };
 }
 
-export function resizeNoteRight(note: Note, tickDelta: number): Note {
+export function resizeNoteRight(note: Note, tickDelta: number, gridTicks = GRID_TICKS): Note {
   const end = Math.max(
-    note.start + GRID_TICKS,
-    note.start + note.duration + snapTick(tickDelta),
+    note.start + gridTicks,
+    note.start + note.duration + snapTick(tickDelta, gridTicks),
   );
 
   return {
@@ -74,21 +76,21 @@ export function resizeNoteRight(note: Note, tickDelta: number): Note {
   };
 }
 
-export function occupiedBarCount(notes: readonly Note[]): number {
+export function occupiedBarCount(notes: readonly Note[], barTicks = BAR_TICKS): number {
   if (notes.length === 0) return 0;
   const finalNoteEnd = Math.max(...notes.map((note) => note.start + note.duration));
-  return Math.ceil(finalNoteEnd / BAR_TICKS);
+  return Math.ceil(finalNoteEnd / barTicks);
 }
 
-export function playbackEndTick(notes: readonly Note[]): number {
-  return occupiedBarCount(notes) * BAR_TICKS;
+export function playbackEndTick(notes: readonly Note[], barTicks = BAR_TICKS): number {
+  return occupiedBarCount(notes, barTicks) * barTicks;
 }
 
-export function visibleBarCount(notes: readonly Note[], playheadTick = 0): number {
-  const playheadBars = Math.ceil(Math.max(0, playheadTick) / BAR_TICKS);
+export function visibleBarCount(notes: readonly Note[], playheadTick = 0, barTicks = BAR_TICKS): number {
+  const playheadBars = Math.ceil(Math.max(0, playheadTick) / barTicks);
   return Math.max(
     INITIAL_VISIBLE_BARS,
-    occupiedBarCount(notes) + TRAILING_VISIBLE_BARS,
+    occupiedBarCount(notes, barTicks) + TRAILING_VISIBLE_BARS,
     playheadBars + 1,
   );
 }
