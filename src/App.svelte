@@ -743,6 +743,21 @@
     selectedIds = ids;
   }
 
+  function clearSelection() {
+    if (isDuplicating) return;
+    selectedIds = [];
+  }
+
+  function handleSelectionClickAway(event: PointerEvent) {
+    if (selectedIds.length === 0 || isDuplicating) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, input, select, textarea, canvas.grid, canvas.ruler, [role="dialog"]')) {
+      return;
+    }
+    clearSelection();
+  }
+
   function openPartSettings(partId: string) {
     if (controlsLocked) return;
     settingsPartId = partId;
@@ -980,6 +995,11 @@
     ) return;
 
     const modifier = event.ctrlKey || event.metaKey;
+    if (event.key === 'Escape' && selectedIds.length > 0 && !isDuplicating) {
+      event.preventDefault();
+      clearSelection();
+      return;
+    }
     if (
       !modifier && !event.altKey &&
       (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
@@ -1050,7 +1070,7 @@
   />
 </svelte:head>
 
-<main>
+<main onpointerdown={handleSelectionClickAway}>
   <section class="notebook" aria-labelledby="page-title">
     <header class="page-header">
       <div class="primary-header-row">
