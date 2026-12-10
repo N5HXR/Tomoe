@@ -454,6 +454,29 @@ h1 {
   font-size: 0.68rem;
 }
 
+.header-edit-actions .velocity-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 94px;
+  border-color: #545044;
+  color: #c4bcaa;
+  background: #292b25;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.header-edit-actions .velocity-control span {
+  color: #b98958;
+  font-size: 0.8rem;
+}
+
+.header-edit-actions .velocity-control.active {
+  border-color: #b98958;
+  color: #f0dfc7;
+  background: #393329;
+}
+
 .transport-actions button {
   border-color: #4c4c42;
   background: #2d3028;

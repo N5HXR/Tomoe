@@ -8,6 +8,14 @@
     waveformPeaks,
   } from './audio/audio-track';
   import { PartHistory } from './editing/part-history';
+  import {
+    COARSE_VELOCITY_STEP,
+    DEFAULT_DRAW_VELOCITY,
+    FINE_VELOCITY_STEP,
+    adjustSelectedVelocities,
+    clampVelocity,
+    selectedVelocityRange,
+  } from './editing/velocity';
   import { BrowserSynth, PLAYBACK_LEAD_IN_MS, type SynthState } from './lib/synth';
   import { instrumentById } from './lib/instruments';
   import {
@@ -119,12 +127,29 @@
   let audioMetronomeEnabled = true;
   let metronomeTimer: ReturnType<typeof setInterval> | null = null;
   let setupOpen = true;
+  let newNoteVelocity = DEFAULT_DRAW_VELOCITY;
+  let velocityKeyGesture: { partId: string; before: Note[] } | null = null;
+  let heldVelocityKeys = new Set<string>();
+  let velocityDrag: {
+    pointerId: number;
+    partId: string;
+    startY: number;
+    startVelocity: number;
+    before: Note[];
+    selectedIds: string[];
+  } | null = null;
 
   $: transportActive = isPlaying || isRecording || isAudioRecording || isCountingIn;
   $: controlsLocked = transportActive || isDuplicating;
   $: activePart = parts.find((part) => part.id === activePartId) ?? parts[0];
   $: settingsPart = parts.find((part) => part.id === settingsPartId) ?? null;
   $: activeNotes = activePart?.notes ?? [];
+  $: selectedVelocity = selectedVelocityRange(activeNotes, selectedIds);
+  $: velocityControlText = selectedVelocity
+    ? selectedVelocity.minimum === selectedVelocity.maximum
+      ? `Velocity ${selectedVelocity.minimum}`
+      : `Velocity ${selectedVelocity.minimum}–${selectedVelocity.maximum}`
+    : `New velocity ${newNoteVelocity}`;
   $: allNotes = allPartNotes(parts);
   $: lastPlacedTick = findLastPlacedTick(allNotes);
   $: backgroundParts = parts.filter((part) => part.visible && part.id !== activePartId);
@@ -857,6 +882,74 @@
     selectedIds = [];
   }
 
+  function beginVelocityKeyGesture() {
+    if (velocityKeyGesture) return;
+    velocityKeyGesture = {
+      partId: activePartId,
+      before: activeNotes.map((note) => ({ ...note })),
+    };
+  }
+
+  function finishVelocityKeyGesture() {
+    const gesture = velocityKeyGesture;
+    velocityKeyGesture = null;
+    heldVelocityKeys = new Set();
+    if (!gesture) return;
+    const after = parts.find((part) => part.id === gesture.partId)?.notes ?? gesture.before;
+    parts = history.commit(parts, gesture.partId, gesture.before, after);
+  }
+
+  function adjustSelectionVelocity(delta: number) {
+    if (selectedIds.length === 0 || controlsLocked) return;
+    parts = replacePartNotes(
+      parts,
+      activePartId,
+      adjustSelectedVelocities(activeNotes, selectedIds, delta),
+    );
+  }
+
+  function beginVelocityDrag(event: PointerEvent) {
+    if (event.button !== 0 || controlsLocked) return;
+    event.preventDefault();
+    const control = event.currentTarget as HTMLButtonElement;
+    velocityDrag = {
+      pointerId: event.pointerId,
+      partId: activePartId,
+      startY: event.clientY,
+      startVelocity: newNoteVelocity,
+      before: activeNotes.map((note) => ({ ...note })),
+      selectedIds: [...selectedIds],
+    };
+    control.setPointerCapture(event.pointerId);
+  }
+
+  function updateVelocityDrag(event: PointerEvent) {
+    const gesture = velocityDrag;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    const pixelsPerStep = event.shiftKey ? 7 : 2;
+    const delta = Math.round((gesture.startY - event.clientY) / pixelsPerStep);
+    if (gesture.selectedIds.length === 0) {
+      newNoteVelocity = clampVelocity(gesture.startVelocity + delta);
+      return;
+    }
+    parts = replacePartNotes(
+      parts,
+      gesture.partId,
+      adjustSelectedVelocities(gesture.before, gesture.selectedIds, delta),
+    );
+  }
+
+  function finishVelocityDrag(event: PointerEvent) {
+    const gesture = velocityDrag;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    velocityDrag = null;
+    const control = event.currentTarget as HTMLButtonElement;
+    if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
+    if (gesture.selectedIds.length === 0) return;
+    const after = parts.find((part) => part.id === gesture.partId)?.notes ?? gesture.before;
+    parts = history.commit(parts, gesture.partId, gesture.before, after);
+  }
+
   function redo() {
     if (isDuplicating) return;
     stopBeforeEdit();
@@ -888,6 +981,18 @@
 
     const modifier = event.ctrlKey || event.metaKey;
     if (
+      !modifier && !event.altKey &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      selectedIds.length > 0 && !controlsLocked
+    ) {
+      event.preventDefault();
+      beginVelocityKeyGesture();
+      heldVelocityKeys.add(event.key);
+      const step = event.shiftKey ? FINE_VELOCITY_STEP : COARSE_VELOCITY_STEP;
+      adjustSelectionVelocity(event.key === 'ArrowUp' ? step : -step);
+      return;
+    }
+    if (
       !modifier &&
       !event.altKey &&
       event.key.toLowerCase() === 'd' &&
@@ -915,6 +1020,16 @@
     }
   }
 
+  function handleKeyup(event: KeyboardEvent) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    heldVelocityKeys.delete(event.key);
+    if (heldVelocityKeys.size === 0) finishVelocityKeyGesture();
+  }
+
+  function handleWindowBlur() {
+    finishVelocityKeyGesture();
+  }
+
   onDestroy(() => {
     cancelCountIn();
     stopAudioMetronome();
@@ -925,7 +1040,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onkeyup={handleKeyup} onblur={handleWindowBlur} />
 
 <svelte:head>
   <title>Tomoe — Musical Notebook</title>
@@ -958,6 +1073,17 @@
           <button onclick={removeSelected} disabled={selectedIds.length === 0 || isDuplicating} title="Delete selected notes">
             Delete
           </button>
+          <button
+            class="velocity-control"
+            class:active={velocityDrag !== null}
+            disabled={controlsLocked}
+            aria-label={`${velocityControlText}. Drag up or down to adjust; hold Shift for fine control.`}
+            title="Drag vertically to adjust velocity · Shift-drag for fine control · ↑/↓ changes selected notes"
+            onpointerdown={beginVelocityDrag}
+            onpointermove={updateVelocityDrag}
+            onpointerup={finishVelocityDrag}
+            onpointercancel={finishVelocityDrag}
+          >{velocityControlText}<span aria-hidden="true">↕</span></button>
         </div>
 
         <div class="song-facts" aria-label="Song settings">
@@ -1261,6 +1387,7 @@
         {backgroundParts}
         activeColor={activePart.color}
         {selectedIds}
+        {newNoteVelocity}
         {duplicateRequest}
         {lastPlacedTick}
         {playbackStartBar}

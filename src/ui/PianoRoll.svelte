@@ -25,6 +25,7 @@
   export let backgroundParts: Part[];
   export let activeColor: string;
   export let selectedIds: string[];
+  export let newNoteVelocity: number;
   export let duplicateRequest = 0;
   export let lastPlacedTick: number | null = null;
   export let playbackStartBar = 0;
@@ -301,6 +302,33 @@
         context.fillStyle = color;
         context.fillRect(rect.x + 5 + index * 5, rect.y + 2, 3, 4);
       });
+
+      const velocityLabel = String(note.velocity);
+      context.save();
+      context.beginPath();
+      context.rect(rect.x + 2, rect.y, Math.max(0, rect.width - 4), rect.height);
+      context.clip();
+      context.font = '700 10px system-ui, sans-serif';
+      context.textBaseline = 'middle';
+      context.fillStyle = '#172019';
+      context.textAlign = 'right';
+      context.fillText(
+        velocityLabel,
+        rect.x + rect.width - 5,
+        rect.y + rect.height / 2,
+      );
+      const velocityWidth = context.measureText(velocityLabel).width;
+      if (rect.width >= velocityWidth + 33) {
+        context.textAlign = 'left';
+        context.fillStyle = 'rgba(23, 32, 25, 0.78)';
+        context.fillText(
+          pitchName(note.pitch),
+          rect.x + 7,
+          rect.y + rect.height / 2,
+          Math.max(0, rect.width - velocityWidth - 17),
+        );
+      }
+      context.restore();
     }
 
     if (isPlaying) drawPlayhead(context, height);
@@ -774,7 +802,10 @@
 
     const pitch = pointerToPitch(event.offsetY);
     const rawTick = (event.offsetX / CELL_WIDTH) * GRID_TICKS;
-    const defaultNote = createNote(crypto.randomUUID(), pitch, rawTick);
+    const defaultNote = {
+      ...createNote(crypto.randomUUID(), pitch, rawTick),
+      velocity: newNoteVelocity,
+    };
     const minimumNote = setNoteEnd(defaultNote, defaultNote.start + GRID_TICKS);
     const minimumCollision = findNoteCollision(notes, minimumNote);
     if (minimumCollision) {
@@ -857,6 +888,9 @@
     }
     if (!drag || drag.pointerId !== event.pointerId) {
       const hit = hitTest(event.offsetX, event.offsetY);
+      canvas.title = hit
+        ? `${pitchName(hit.note.pitch)} · velocity ${hit.note.velocity}`
+        : 'Click or drag to place a note';
       const mode = hit && selectedIds.length > 1 && selectedIds.includes(hit.note.id)
         ? 'move'
         : hit?.mode;
